@@ -52,6 +52,15 @@ class OpenAICompatLLM:
             return f"Model {self._model!r} is not available. Found: {sorted(available) or 'none'}"
         return None
 
+    async def warm(self) -> None:
+        """Load the model into memory so the first real reply is not delayed."""
+        try:
+            await self._client.chat.completions.create(
+                model=self._model, messages=[{"role": "user", "content": "Hi"}], max_tokens=1
+            )
+        except OpenAIError as exc:
+            log.warning("Could not warm the model: %s", exc)
+
     async def stream(
         self, messages: list[Message], *, max_tokens: int, temperature: float
     ) -> AsyncIterator[str]:

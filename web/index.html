@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Wellbeing companion</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <span class="brand">Wellbeing companion</span>
+      <button id="help" class="help" type="button">Get help now</button>
+    </header>
+
+    <main>
+      <!-- Shown first. Nothing connects until the person agrees. -->
+      <section id="consent" class="panel">
+        <h1>Before we start</h1>
+        <ul>
+          <li>This is an <strong>AI</strong>. It is not a therapist or a doctor, and it does not diagnose or treat.</li>
+          <li>It is <strong>not for emergencies</strong>. If you are in danger, use “Get help now” above.</li>
+          <li>It is for adults, <strong>18 and over</strong>.</li>
+          <li>Your voice is processed on this computer. Audio is never saved, and the conversation is forgotten when you leave.</li>
+        </ul>
+        <p class="hint">Your browser will ask to use your microphone.</p>
+        <button id="start" class="primary" type="button">I understand, start talking</button>
+        <p id="start-error" class="error" role="alert" hidden></p>
+      </section>
+
+      <section id="call" class="call" hidden>
+        <div class="stage">
+          <div id="orb" class="orb" data-state="connecting" aria-hidden="true"></div>
+          <p id="status" class="status" role="status">Connecting…</p>
+          <div class="controls">
+            <button id="mute" type="button" aria-pressed="false">Mute</button>
+            <button id="end" type="button">End</button>
+          </div>
+        </div>
+
+        <div id="card" class="card" hidden></div>
+
+        <ol id="transcript" class="transcript" aria-label="Conversation"></ol>
+      </section>
+
+      <section id="ended" class="panel" hidden>
+        <h1>Conversation ended</h1>
+        <p>Nothing from this conversation was saved.</p>
+        <button id="again" class="primary" type="button">Start again</button>
+      </section>
+    </main>
+
+    <dialog id="resources" class="resources">
+      <h2 tabindex="-1" autofocus>Help is available</h2>
+      <p>If you are thinking about suicide or hurting yourself, or you are in danger, please reach out now.</p>
+      <ul id="resource-list"></ul>
+      <form method="dialog"><button class="primary">Close</button></form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

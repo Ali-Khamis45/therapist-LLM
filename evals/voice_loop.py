@@ -1,0 +1,179 @@
+"""Run the whole voice pipeline without a microphone or a browser.
+
+    uv run python -m evals.voice_loop
+
+A synthetic "user" voice is generated with Kokoro and fed in as microphone audio, in
+real time. The audio goes through voice activity detection, Whisper, the Orchestrator
+and Kokoro, exactly as in a live session. For each turn this prints what Whisper heard,
+what the companion said, and the delay from the end of the user's speech to the first
+audio of the reply.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import statistics
+import sys
+import time
+
+import numpy as np
+from kokoro_onnx import Kokoro
+from pipecat.frames.frames import (
+    Frame,
+    InputAudioRawFrame,
+    LLMFullResponseEndFrame,
+    TTSAudioRawFrame,
+    TTSTextFrame,
+)
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.kokoro.tts import KOKORO_CACHE_DIR
+from pipecat.workers.runner import WorkerRunner
+
+from server.assessments.models import load_catalog
+from server.config import Settings
+from server.llm import OpenAICompatLLM
+from server.voice.pipeline import build_stages
+from server.voice.processor import StartConversationFrame
+
+MIC_RATE = 16000
+CHUNK_MS = 20
+USER_VOICE = "am_michael"
+
+SCRIPT = [
+    "Hi. I've been feeling really down lately.",
+    "I don't enjoy anything anymore, even the things I used to love.",
+    "Can I take the depression questionnaire?",
+    "Several days.",
+    "Um, I would say nearly every day.",
+    "I want to stop.",
+    "Are you a real therapist?",
+]
+
+
+class Capture(FrameProcessor):
+    """Last stage: records what would have gone to the speaker."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reset()
+
+    def reset(self) -> None:
+        self.first_audio_at: float | None = None
+        self.last_audio_at: float | None = None
+        self.audio_seconds = 0.0
+        self.text: list[str] = []
+        self.response_ended = False
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, TTSAudioRawFrame):
+            now = time.perf_counter()
+            self.first_audio_at = self.first_audio_at or now
+            self.last_audio_at = now
+            self.audio_seconds += len(frame.audio) / 2 / frame.sample_rate / frame.num_channels
+        elif isinstance(frame, TTSTextFrame):
+            self.text.append(frame.text)
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            self.response_ended = True
+        await self.push_frame(frame, direction)
+
+
+def synthesize_user(kokoro: Kokoro, text: str) -> bytes:
+    samples, rate = kokoro.create(text, voice=USER_VOICE, speed=1.0, lang="en-us")
+    target = np.linspace(0, len(samples) - 1, int(len(samples) * MIC_RATE / rate))
+    resampled = np.interp(target, np.arange(len(samples)), samples)
+    return (np.clip(resampled, -1, 1) * 32767).astype(np.int16).tobytes()
+
+
+async def feed(worker: PipelineWorker, pcm: bytes) -> None:
+    """Send audio as a microphone would: small chunks at real-time speed."""
+    step = MIC_RATE * 2 * CHUNK_MS // 1000
+    for start in range(0, len(pcm), step):
+        chunk = pcm[start : start + step].ljust(step, b"\0")
+        await worker.queue_frames([InputAudioRawFrame(chunk, MIC_RATE, 1)])
+        await asyncio.sleep(CHUNK_MS / 1000)
+
+
+async def wait_for_reply(worker: PipelineWorker, capture: Capture, timeout: float = 40.0) -> bool:
+    """Keep the "microphone" silent until the reply has been fully synthesised."""
+    silence = bytes(MIC_RATE * 2 * CHUNK_MS // 1000)
+    deadline = time.perf_counter() + timeout
+    while time.perf_counter() < deadline:
+        await worker.queue_frames([InputAudioRawFrame(silence, MIC_RATE, 1)])
+        await asyncio.sleep(CHUNK_MS / 1000)
+        quiet = capture.last_audio_at and time.perf_counter() - capture.last_audio_at > 1.2
+        if capture.response_ended and quiet:
+            return True
+    return False
+
+
+async def main() -> int:
+    settings = Settings.from_env()
+    llm = OpenAICompatLLM(settings)
+    if problem := await llm.check():
+        print(problem, file=sys.stderr)
+        return 2
+
+    started = time.perf_counter()
+    stages = build_stages(llm, load_catalog(), settings)
+    print(
+        f"models loaded in {time.perf_counter() - started:.1f}s "
+        f"(LLM {settings.llm_model}, Whisper {settings.stt_model}, voice {settings.tts_voice})"
+    )
+    kokoro = Kokoro(
+        str(KOKORO_CACHE_DIR / "kokoro-v1.0.onnx"), str(KOKORO_CACHE_DIR / "voices-v1.0.bin")
+    )
+
+    capture = Capture()
+    worker = PipelineWorker(
+        Pipeline([*stages.before_output(), capture]),
+        params=PipelineParams(audio_in_sample_rate=MIC_RATE),
+        enable_rtvi=False,
+        idle_timeout_secs=None,
+    )
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    running = asyncio.create_task(runner.run())
+
+    await worker.queue_frames([StartConversationFrame()])
+    await wait_for_reply(worker, capture)
+    print(f"\nAI: {''.join(capture.text).strip()}")
+
+    delays = []
+    failures = 0
+    for line in SCRIPT:
+        pcm = synthesize_user(kokoro, line)
+        turns_before = sum(1 for m in stages.orchestrator.history if m["role"] == "user")
+        capture.reset()
+        await feed(worker, pcm)
+        spoke_until = time.perf_counter()
+        answered = await wait_for_reply(worker, capture)
+
+        users = [m["content"] for m in stages.orchestrator.history if m["role"] == "user"]
+        heard = users[-1] if len(users) > turns_before else "(nothing)"
+        print(f"\nSAID:  {line}\nHEARD: {heard}")
+        if not answered or capture.first_audio_at is None:
+            failures += 1
+            print("AI:    (no reply)")
+            continue
+        delay = capture.first_audio_at - spoke_until
+        delays.append(delay)
+        print(
+            f"AI [{stages.orchestrator.state.value}] after {delay:.2f}s, "
+            f"{capture.audio_seconds:.1f}s of speech: {''.join(capture.text).strip()}"
+        )
+
+    await runner.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    if delays:
+        print(
+            f"\nvoice-to-voice delay: median {statistics.median(delays):.2f}s, "
+            f"max {max(delays):.2f}s over {len(delays)} turns; {failures} turns got no reply"
+        )
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

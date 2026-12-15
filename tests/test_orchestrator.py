@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from server.conversation import prompts
@@ -396,3 +398,55 @@ async def test_model_is_told_when_no_score_exists(orch, llm):
     await say(orch, "Okay")
     assert prompts.NO_SCORE_NOTE not in system_prompt(llm)
     assert "8 out of 27" in system_prompt(llm)
+
+
+async def test_interrupted_reply_keeps_what_was_already_said(orch, llm):
+    llm.reply = "First sentence. Second sentence. Third sentence."
+    events = orch.handle_user_turn("Tell me")
+    heard = []
+    async for event in events:
+        if isinstance(event, Speak):
+            heard.append(event.text)
+            break  # the person starts talking over the reply
+    await events.aclose()
+
+    assert "".join(heard).strip() == "First sentence."
+    assert orch.history[-1] == {"role": "assistant", "content": "First sentence."}
+
+
+async def test_words_from_a_cancelled_turn_still_reach_the_safety_check(orch, llm):
+    # The person says "I want to die", pauses, and keeps talking. Voice turn detection
+    # ends the turn at the pause; continuing cancels its handling mid-way.
+    def cancelled(_messages):
+        raise asyncio.CancelledError
+
+    llm.answers["risk"] = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        await say(orch, "I want to die")
+
+    llm.answers["risk"] = "none"
+    events = await say(orch, "and nobody even notices")
+    assert spoken(events) == scripts.CRISIS_MAIN
+    assert orch.state is State.CRISIS
+
+    # Once a turn has been handled to the end, nothing carries over.
+    llm.answers["answer"] = "yes"
+    await say(orch, "yes I'm safe")
+    events = await say(orch, "work was fine today")
+    assert spoken(events) == llm.reply
+
+
+async def test_split_answer_is_parsed_as_a_whole(orch, llm):
+    await begin_phq9(orch, llm)
+
+    def cancelled(_messages):
+        raise asyncio.CancelledError
+
+    llm.answers["choice"] = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        await say(orch, "um I would say")
+
+    seen = []
+    llm.answers["choice"] = lambda messages: seen.append(messages[-1]["content"]) or "unclear"
+    await say(orch, "it is hard to tell")
+    assert "um I would say it is hard to tell" in seen[0]

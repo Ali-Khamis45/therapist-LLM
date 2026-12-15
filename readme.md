@@ -5,9 +5,10 @@ models. You talk to it out loud, hands-free, and it answers with a natural
 voice. When it notices a theme such as low mood or anxiety, it can offer a
 validated screening questionnaire, conduct it by voice, and explain the score.
 
-**Status:** early development. The text-only core works against a real local model
-(gemma3:4b): conversation state machine, PHQ-9 and GAD-7 with scoring, and the crisis
-protocol. Voice and the web client are not built yet.
+**Status:** early development. A first version works end to end on one machine: you
+talk in the browser, and Whisper, the conversation logic, a local model (gemma3:4b) and
+Kokoro answer out loud. It has been tested with synthetic speech and a scripted WebRTC
+client, not yet with real people talking to it.
 
 ## Important
 
@@ -47,7 +48,7 @@ The design rule is that the code is in charge and the LLM only talks:
 | Text to speech | Kokoro |
 | Pipeline | Pipecat |
 | Server | FastAPI, Python 3.12, uv |
-| Client | Vite + React + TypeScript |
+| Client | Vite + TypeScript |
 
 First instruments: PHQ-9, GAD-7, WHO-5, AUDIT-C, PCL-5.
 
@@ -60,11 +61,23 @@ uv sync                        # install dependencies
 uv run pytest                  # run the tests (no model needed)
 
 ollama pull gemma3:4b          # get a local model
-uv run python -m server.cli    # chat in the terminal
+
+cd web && npm install && npm run build && cd ..   # build the web client once
+uv run python -m server.app    # then open http://localhost:7860 and talk
 ```
 
-In the terminal chat, type what you would say. During a questionnaire, `/tap 2`
-picks answer 2 the way a tap on screen would, and `/quit` exits.
+Use `localhost`, not the machine's IP address: browsers only allow the microphone on
+localhost or HTTPS. The first start downloads the speech models (about 800 MB). Use
+headphones for now, so the companion does not hear its own voice.
+
+There is also a text-only chat for testing without audio:
+
+```sh
+uv run python -m server.cli
+```
+
+Type what you would say. During a questionnaire, `/tap 2` picks answer 2 the way a tap
+on screen would, and `/quit` exits.
 
 Settings are environment variables with the prefix `COMPANION_`, for example
 `COMPANION_LLM_MODEL=qwen3:4b` or `COMPANION_LLM_BASE_URL=http://my-server:8000/v1`.
@@ -79,6 +92,7 @@ against labelled examples, because small models fail in ways a stand-in cannot s
 uv run python -m evals.crisis      # crisis detector: misses and false alarms
 uv run python -m evals.answers     # spoken questionnaire answers: wrong picks and re-asks
 uv run python -m evals.benchmark   # speed and GPU memory
+uv run python -m evals.voice_loop  # whole voice pipeline with a synthetic voice, no mic
 ```
 
 Re-run the first two after any change to a prompt, a phrase rule or the model. A miss in
@@ -112,6 +126,9 @@ on it. The example sets are small and were labelled by the developers, not by cl
 | [server/assessments/scoring.py](server/assessments/scoring.py) | Scoring in plain code |
 | [server/safety/crisis.py](server/safety/crisis.py) | Crisis detection: phrase rules plus a model check |
 | [server/safety/scripts.py](server/safety/scripts.py) | Every fixed line the companion says, including crisis responses |
+| [server/voice/](server/voice/) | The speech pipeline: Whisper, turn detection, Kokoro, and the bridge to the orchestrator |
+| [server/app.py](server/app.py) | Web server and WebRTC signalling |
+| [web/](web/) | Browser client |
 | [evals/](evals/) | Labelled examples and runners that test the real model |
 
 Before any public use, the crisis wording in `scripts.py`, the phrase rules in
@@ -122,7 +139,7 @@ clinician, and the instrument wording needs checking against the official forms.
 
 1. Text-only core: orchestrator, assessment engine, scoring, safety layer (done)
 2. Model benchmark on a 6 GB GPU (done)
-3. Hands-free voice loop in the browser
-4. Assessments by voice with on-screen cards
+3. Hands-free voice loop in the browser (first version done; needs testing with real voices)
+4. Assessments by voice with on-screen cards (first version done)
 5. Safety evaluation suite
 6. Path to public launch: GPU server, clinical review, legal check

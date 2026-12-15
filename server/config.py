@@ -18,6 +18,17 @@ class Settings:
     reply_max_tokens: int = 200
     reply_max_sentences: int = 4  # spoken replies stay short
 
+    # Speech. Whisper shares the GPU with the LLM; Kokoro runs on the CPU.
+    stt_model: str = "small.en"
+    stt_device: str = "cuda"
+    stt_compute_type: str = "int8_float16"
+    tts_voice: str = "af_heart"
+    tts_speed: float = 1.0
+
+    # Web server.
+    host: str = "localhost"
+    port: int = 7860
+
     # How many recent messages the chat model sees.
     history_max_messages: int = 24
 

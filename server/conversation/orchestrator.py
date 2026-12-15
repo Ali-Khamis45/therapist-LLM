@@ -87,6 +87,8 @@ class Orchestrator:
         self._last_check_in_turn: int | None = None
         self._last_urge_turn: int | None = None
         self._flagged_turns = 0
+        # Words from turns whose handling was cut short (the person kept talking).
+        self._unhandled = ""
 
     # --- Public API ----------------------------------------------------------------
 
@@ -100,8 +102,14 @@ class Orchestrator:
             return
         self._turn += 1
         previous = self._last_assistant_text()
-        routine = self._is_routine_answer(text)
         self._remember("user", text)
+
+        # In a voice conversation a pause mid-sentence ends the turn, and when the person
+        # carries on, the handling of the first half is cancelled. Those words must not be
+        # lost, least of all to the safety check, so they are handled with this turn.
+        text = f"{self._unhandled} {text}".strip()
+        self._unhandled = text
+        routine = self._is_routine_answer(text)
 
         in_assessment = self.state is State.ASSESSMENT
         # Questionnaire wording as context makes the model over-read symptom answers.
@@ -128,6 +136,7 @@ class Orchestrator:
             handler = self._chat_turn(text)
         async for event in handler:
             yield event
+        self._unhandled = ""  # only reached when the turn was handled to the end
 
     async def handle_option_selected(self, value: int) -> AsyncIterator[Event]:
         """The person tapped an answer on screen during an assessment."""
@@ -180,20 +189,24 @@ class Orchestrator:
             max_tokens=settings.reply_max_tokens,
             temperature=settings.llm_temperature,
         )
-        parts: list[str] = []
+        # The history entry grows sentence by sentence, before each one is handed to
+        # speech. If the person interrupts and this generator is dropped mid-reply, what
+        # was already said is still in the history.
+        entry: Message | None = None
         try:
             limit = 2 if offer_turn else settings.reply_max_sentences
             async for sentence in limit_sentences(stream, limit):
                 if offer_turn and is_question(sentence):
                     continue
-                parts.append(sentence)
+                if entry is None:
+                    entry = {"role": "assistant", "content": sentence.strip()}
+                    self.history.append(entry)
+                else:
+                    entry["content"] = f"{entry['content']} {sentence.strip()}"
                 yield Speak(sentence)
         except LLMError as exc:
             log.warning("Chat reply failed: %s", exc)
-        reply = "".join(parts).strip()
-        if reply:
-            self._remember("assistant", reply)
-        elif not offer_turn:
+        if entry is None and not offer_turn:
             yield self._script(scripts.LLM_FAILED)
 
     # --- Offer ---------------------------------------------------------------------
