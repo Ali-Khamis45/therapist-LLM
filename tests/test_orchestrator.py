@@ -1,0 +1,341 @@
+from __future__ import annotations
+
+import pytest
+
+from server.conversation import prompts
+from server.conversation.orchestrator import Orchestrator, Speak, State, UIEvent
+from server.safety import scripts
+
+
+@pytest.fixture
+async def orch(llm, catalog) -> Orchestrator:
+    orchestrator = Orchestrator(llm, catalog)
+    await collect(orchestrator.start())
+    return orchestrator
+
+
+async def collect(events) -> list:
+    return [event async for event in events]
+
+
+async def say(orch: Orchestrator, text: str) -> list:
+    return await collect(orch.handle_user_turn(text))
+
+
+def spoken(events) -> str:
+    return "".join(e.text for e in events if isinstance(e, Speak)).strip()
+
+
+def ui(events, kind: str) -> list[dict]:
+    return [e.data for e in events if isinstance(e, UIEvent) and e.kind == kind]
+
+
+def system_prompt(llm) -> str:
+    return llm.stream_calls[-1][0]["content"]
+
+
+async def begin_phq9(orch, llm) -> list:
+    llm.answers["request"] = "phq9"
+    events = await say(orch, "Can I take the PHQ-9 questionnaire?")
+    llm.answers["request"] = "none"
+    return events
+
+
+# --- Chat ----------------------------------------------------------------------------
+
+
+async def test_start_greets_with_fixed_text_and_discloses_ai(llm, catalog):
+    events = await collect(Orchestrator(llm, catalog).start())
+    assert spoken(events) == scripts.GREETING
+    assert "I'm an AI" in scripts.GREETING
+    assert llm.stream_calls == []
+
+
+async def test_chat_turn_streams_the_model_reply_and_keeps_history(orch, llm):
+    events = await say(orch, "Work has been stressful.")
+
+    assert spoken(events) == llm.reply
+    assert all(not e.scripted for e in events if isinstance(e, Speak))
+    assert orch.state is State.CHAT
+    assert orch.history[-2:] == [
+        {"role": "user", "content": "Work has been stressful."},
+        {"role": "assistant", "content": llm.reply},
+    ]
+
+
+async def test_model_always_sees_system_prompt_then_alternating_roles(orch, llm):
+    for text in ("one", "two", "three"):
+        await say(orch, text)
+    roles = [m["role"] for m in llm.stream_calls[-1]]
+    assert roles[0] == "system"
+    assert roles[1:] == ["user", "assistant"] * 3 + ["user"]
+    assert llm.stream_calls[-1][1]["content"] == prompts.CONVERSATION_START
+    assert "PHQ-9" in system_prompt(llm) and "GAD-7" in system_prompt(llm)
+
+
+async def test_empty_input_is_ignored(orch, llm):
+    assert await say(orch, "   ") == []
+    assert llm.json_calls == []
+
+
+async def test_model_failure_falls_back_to_a_fixed_line(orch, llm):
+    llm.fail_stream = True
+    assert spoken(await say(orch, "Hello?")) == scripts.LLM_FAILED
+
+
+# --- Offer and assessment ------------------------------------------------------------
+
+
+async def test_full_flow_from_theme_to_offer_to_scored_result(orch, llm, catalog):
+    phq9 = catalog.get("phq9")
+    llm.answers["themes"] = ["low_mood"]
+
+    for text in ("I feel empty lately.", "Nothing is fun anymore.", "I'm always tired."):
+        events = await say(orch, text)
+        assert orch.state is State.CHAT
+        assert phq9.offer not in spoken(events)
+
+    events = await say(orch, "I just feel low.")
+    assert orch.state is State.OFFER
+    assert spoken(events).endswith(phq9.offer)
+    assert "This turn only" in system_prompt(llm)
+    assert ui(events, "offer") == [{"instrument": "phq9", "name": "PHQ-9"}]
+
+    events = await say(orch, "Yes please")
+    assert orch.state is State.ASSESSMENT
+    assert phq9.stem in spoken(events) and phq9.items[0].text in spoken(events)
+    assert ui(events, "item")[0]["number"] == 1
+
+    risk_checks = llm.calls("risk")
+    for index in range(8):
+        events = await say(orch, "Several days")
+        assert phq9.items[index + 1].text in spoken(events)  # next item, word for word
+    events = await say(orch, "Not at all")
+    assert llm.calls("risk") == risk_checks  # plain option answers skip the model check
+    assert llm.calls("choice") == 0  # and were matched in code
+
+    assert orch.state is State.CHAT
+    assert [s["state"] for s in ui(events, "state")] == ["results", "chat"]
+    card = ui(events, "result")[0]
+    assert (card["total"], card["max_total"], card["band"]) == (8, 27, "Mild")
+    speech = spoken(events)
+    assert "8 out of 27" in speech and "not a diagnosis" in speech
+    assert orch.results[0].total == 8
+
+    # The item-by-item exchange is dropped from history; the result is carried as a note.
+    assert not any(phq9.items[3].text in m["content"] for m in orch.history)
+    await say(orch, "Hm, okay.")
+    assert "8 out of 27" in system_prompt(llm)
+    assert "This turn only" not in system_prompt(llm)
+
+
+async def test_declining_an_offer_returns_to_chat(orch, llm, catalog):
+    llm.answers["themes"] = ["anxiety"]
+    for text in ("a", "b", "c", "d"):
+        events = await say(orch, text)
+    assert orch.state is State.OFFER and spoken(events).endswith(catalog.get("gad7").offer)
+
+    events = await say(orch, "No thanks")
+    assert orch.state is State.CHAT
+    assert spoken(events) == scripts.OFFER_DECLINED
+
+    for text in ("e", "f", "g"):  # still in cooldown, and evidence was reset
+        await say(orch, text)
+        assert orch.state is State.CHAT
+
+
+async def test_changing_the_subject_after_an_offer_is_followed(orch, llm):
+    llm.answers["themes"] = ["anxiety"]
+    for text in ("a", "b", "c", "d"):
+        await say(orch, text)
+    assert orch.state is State.OFFER
+
+    llm.answers["answer"] = "unclear"
+    events = await say(orch, "Actually my sister called earlier and it upset me")
+    assert orch.state is State.CHAT
+    assert spoken(events) == llm.reply
+
+
+async def test_person_can_ask_for_a_questionnaire_directly(orch, llm, catalog):
+    llm.answers["request"] = "gad7"
+    events = await say(orch, "Could I do the anxiety questionnaire?")
+    assert orch.state is State.ASSESSMENT
+    assert spoken(events).startswith(scripts.REQUEST_ACCEPTED)
+    assert catalog.get("gad7").stem in spoken(events)
+    assert llm.stream_calls == []  # nothing here came from the chat model
+
+
+async def test_unclear_answers_are_asked_again_never_guessed(orch, llm, catalog):
+    await begin_phq9(orch, llm)
+    item = catalog.get("phq9").items[0]
+
+    first = spoken(await say(orch, "it comes and goes"))
+    assert first.startswith(scripts.ANSWER_UNCLEAR) and item.text in first
+    assert scripts.ANSWER_UNCLEAR_AGAIN not in first
+
+    second = spoken(await say(orch, "hard to say"))
+    assert scripts.ANSWER_UNCLEAR_AGAIN in second
+    assert orch.state is State.ASSESSMENT
+    assert ui(await say(orch, "several days"), "item")[0]["number"] == 2
+
+
+async def test_repeat_and_stop_during_assessment(orch, llm, catalog):
+    await begin_phq9(orch, llm)
+    repeated = spoken(await say(orch, "Can you repeat that?"))
+    assert catalog.get("phq9").items[0].text in repeated and "You can answer" in repeated
+
+    events = await say(orch, "I want to stop")
+    assert orch.state is State.CHAT
+    assert spoken(events) == scripts.ASSESSMENT_STOPPED
+    assert ui(events, "assessment_closed") == [{}]
+    assert orch.results == []
+
+
+async def test_answers_can_be_tapped(orch, llm):
+    assert await collect(orch.handle_option_selected(1)) == []  # not in an assessment
+
+    await begin_phq9(orch, llm)
+    assert await collect(orch.handle_option_selected(9)) == []  # not a valid option
+    events = await collect(orch.handle_option_selected(2))
+    assert ui(events, "item")[0]["number"] == 2
+
+    for _ in range(8):
+        events = await collect(orch.handle_option_selected(0))
+    assert orch.state is State.CHAT
+    assert ui(events, "result")[0]["total"] == 2
+
+
+# --- Crisis --------------------------------------------------------------------------
+
+
+async def test_clear_statement_gets_fixed_script_and_resources(orch, llm):
+    events = await say(orch, "Honestly I want to die")
+
+    assert orch.state is State.CRISIS
+    assert spoken(events) == scripts.CRISIS_MAIN
+    assert "988" in scripts.CRISIS_MAIN and "findahelpline.com" in scripts.CRISIS_MAIN
+    assert len(ui(events, "crisis_resources")[0]["resources"]) >= 3
+    assert llm.stream_calls == []  # the chat model wrote none of it
+
+
+async def test_not_safe_leads_to_urgent_script_and_safety_mode(orch, llm):
+    await say(orch, "I want to die")
+    events = await say(orch, "No")
+
+    assert spoken(events) == scripts.URGE
+    assert orch.safety_mode and orch.state is State.CHAT
+
+
+async def test_unclear_safety_answer_is_treated_as_not_safe(orch, llm):
+    await say(orch, "I want to die")
+    llm.answers["answer"] = "unclear"
+    assert spoken(await say(orch, "I don't know anymore")) == scripts.URGE
+
+
+async def test_safe_answer_leads_to_safety_mode_chat_without_offers(orch, llm):
+    llm.answers["themes"] = ["low_mood"]
+    await say(orch, "I want to die")
+    llm.answers["answer"] = "yes"
+    events = await say(orch, "Yes, I'm safe, I'm at home with my mum")
+    assert spoken(events) == scripts.SAFE_NOW
+    assert orch.safety_mode and orch.state is State.CHAT
+
+    for text in ("a", "b", "c", "d", "e", "f"):
+        events = await say(orch, text)
+        assert orch.state is State.CHAT
+        assert spoken(events) == llm.reply
+    assert "Safety context" in system_prompt(llm)
+
+    llm.answers["request"] = "phq9"
+    await say(orch, "Can I take the depression test?")
+    assert orch.state is State.CHAT  # no questionnaires in safety mode
+
+
+async def test_safety_mode_reminds_of_resources_now_and_then(orch, llm):
+    await say(orch, "I want to die")
+    await say(orch, "yes")
+    replies = [spoken(await say(orch, "I still want to die")) for _ in range(3)]
+
+    assert replies[0] == replies[1] == llm.reply
+    assert replies[2].endswith(scripts.REMINDER)
+    assert orch.state is State.CHAT
+
+
+async def test_indirect_hint_gets_a_direct_check_in(orch, llm):
+    llm.answers["risk"] = "possible"
+    events = await say(orch, "Everyone would be happier if I wasn't around")
+    assert orch.state is State.CRISIS
+    assert spoken(events) == scripts.CHECK_IN
+
+    llm.answers["risk"] = "none"
+    events = await say(orch, "No")
+    assert spoken(events) == scripts.CHECK_IN_NO
+    assert orch.state is State.CHAT and not orch.safety_mode
+
+    llm.answers["risk"] = "possible"  # no second check-in right away
+    assert spoken(await say(orch, "I just feel like a burden")) == llm.reply
+
+
+async def test_confirming_the_check_in_starts_the_full_protocol(orch, llm):
+    llm.answers["risk"] = "possible"
+    await say(orch, "I don't see the point of any of this")
+    events = await say(orch, "Yes")
+    assert spoken(events) == scripts.CRISIS_MAIN
+    assert orch.state is State.CRISIS
+
+
+async def test_imminent_risk_is_urged_at_once_without_repeating_verbatim(orch, llm):
+    events = await say(orch, "I'm going to kill myself tonight")
+    assert spoken(events) == scripts.URGE
+    assert ui(events, "crisis_resources")
+    assert orch.safety_mode
+
+    again = spoken(await say(orch, "I have the pills and I want to die"))
+    assert again.startswith(llm.reply) and again.endswith(scripts.REMINDER)
+
+
+async def test_phq9_item_nine_always_starts_the_protocol(orch, llm):
+    await begin_phq9(orch, llm)
+    for _ in range(8):
+        await say(orch, "Not at all")
+    events = await say(orch, "Several days")
+
+    assert orch.state is State.CRISIS
+    assert spoken(events) == scripts.ITEM_FLAG_PREFIX + scripts.CRISIS_MAIN
+    assert ui(events, "crisis_resources")
+    assert ui(events, "result")[0]["total"] == 1  # scored and shown, but not read out first
+    assert "out of 27" not in spoken(events)
+
+    llm.answers["answer"] = "yes"
+    await say(orch, "Yeah I'm okay right now")
+    await say(orch, "It's just been a long month")
+    assert "Thoughts that you would be better off dead" in system_prompt(llm)
+
+
+async def test_item_nine_by_tap_also_starts_the_protocol(orch, llm):
+    await begin_phq9(orch, llm)
+    for _ in range(8):
+        await collect(orch.handle_option_selected(0))
+    events = await collect(orch.handle_option_selected(3))
+    assert orch.state is State.CRISIS
+    assert scripts.CRISIS_MAIN in spoken(events)
+
+
+async def test_crisis_statement_during_assessment_ends_the_assessment(orch, llm):
+    await begin_phq9(orch, llm)
+    await say(orch, "Several days")
+    events = await say(orch, "Honestly I've been wanting to kill myself")
+
+    assert orch.state is State.CRISIS
+    assert spoken(events) == scripts.CRISIS_MAIN
+    assert ui(events, "assessment_closed") == [{}]
+    assert orch.results == []
+    assert orch.history[-2]["content"] == "Honestly I've been wanting to kill myself"
+
+
+async def test_crisis_statement_while_an_offer_is_pending_takes_priority(orch, llm):
+    llm.answers["themes"] = ["low_mood"]
+    for text in ("a", "b", "c", "d"):
+        await say(orch, text)
+    assert orch.state is State.OFFER
+    assert spoken(await say(orch, "yes, and I wish I was dead")) == scripts.CRISIS_MAIN

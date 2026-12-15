@@ -1,0 +1,92 @@
+# Item wording, stem and response options are the published GAD-7 text. Do not paraphrase.
+# `meaning` and `next_step` are this app's own spoken explanations and need clinical review.
+id: gad7
+name: GAD-7
+spoken_name: the GAD-7
+measures: the severity of anxiety symptoms over the last two weeks
+summary: >-
+  The Generalized Anxiety Disorder-7 is a widely used screening questionnaire for
+  anxiety. Scores of 0-4 are minimal, 5-9 mild, 10-14 moderate and 15-21 severe. It is
+  a screening tool: a high score suggests talking to a professional, and only a
+  clinician can diagnose an anxiety disorder.
+themes: [anxiety]
+offer: >-
+  If you'd like, I can take you through a short questionnaire called the GAD-7. It's
+  seven questions about worry and anxiety over the last two weeks, and many people
+  find it a useful check-in. It takes about two minutes. Would you like to try it?
+intro: >-
+  Okay. There are seven short questions, and there are no right or wrong answers. You
+  can say stop at any time.
+stem: >-
+  Over the last 2 weeks, how often have you been bothered by the following problems?
+options:
+  - value: 0
+    label: Not at all
+    aliases: [never, none of the days, not once]
+  - value: 1
+    label: Several days
+    aliases: [a few days, some days, a couple of days, some of the days]
+  - value: 2
+    label: More than half the days
+    aliases: [more than half, most days, over half the days, most of the days]
+  - value: 3
+    label: Nearly every day
+    aliases: [almost every day, every day, pretty much every day, every single day]
+items:
+  - id: gad7_1
+    text: Feeling nervous, anxious or on edge
+  - id: gad7_2
+    text: Not being able to stop or control worrying
+  - id: gad7_3
+    text: Worrying too much about different things
+  - id: gad7_4
+    text: Trouble relaxing
+  - id: gad7_5
+    text: Being so restless that it is hard to sit still
+  - id: gad7_6
+    text: Becoming easily annoyed or irritable
+  - id: gad7_7
+    text: Feeling afraid as if something awful might happen
+bands:
+  - min: 0
+    max: 4
+    label: Minimal
+    meaning: >-
+      That is in the lowest range, which suggests few or no symptoms of anxiety over
+      the last two weeks.
+    next_step: >-
+      If something still feels off, it's worth paying attention to, whatever the
+      number says.
+  - min: 5
+    max: 9
+    label: Mild
+    meaning: >-
+      That is in the mild range, which suggests some symptoms of anxiety that are
+      worth keeping an eye on.
+    next_step: >-
+      It can help to check in again in a couple of weeks, and to talk to a doctor if
+      things don't ease.
+  - min: 10
+    max: 14
+    label: Moderate
+    meaning: >-
+      That is in the moderate range, which suggests symptoms of anxiety that are
+      affecting your daily life.
+    next_step: >-
+      It would be a good idea to talk this over with a doctor or a mental health
+      professional.
+  - min: 15
+    max: 21
+    label: Severe
+    meaning: >-
+      That is in the highest range, which suggests severe symptoms of anxiety.
+    next_step: >-
+      Please reach out to a doctor or a mental health professional as soon as you
+      can. You deserve proper support with this.
+source: >-
+  Spitzer RL, Kroenke K, Williams JBW, Löwe B. A brief measure for assessing
+  generalized anxiety disorder: the GAD-7. Arch Intern Med. 2006;166(10):1092-1097.
+licence: >-
+  Developed by Drs. Robert L. Spitzer, Janet B.W. Williams, Kurt Kroenke and
+  colleagues, with an educational grant from Pfizer Inc. No permission required to
+  reproduce, translate, display or distribute.

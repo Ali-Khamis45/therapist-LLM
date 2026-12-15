@@ -1,0 +1,90 @@
+"""LLM access. The rest of the code depends only on the small `LLM` protocol."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import AsyncIterator
+from typing import Any, Protocol
+
+from openai import AsyncOpenAI, OpenAIError
+
+from server.config import Settings
+
+log = logging.getLogger(__name__)
+
+Message = dict[str, str]
+
+
+class LLMError(Exception):
+    """The model could not produce a reply."""
+
+
+class LLM(Protocol):
+    def stream(
+        self, messages: list[Message], *, max_tokens: int, temperature: float
+    ) -> AsyncIterator[str]:
+        """Yield the reply as text deltas. Raises LLMError on failure."""
+        ...
+
+    async def json(
+        self, messages: list[Message], schema: dict[str, Any], *, max_tokens: int = 100
+    ) -> dict[str, Any] | None:
+        """Return an object matching `schema`, or None if the model failed to produce one."""
+        ...
+
+
+class OpenAICompatLLM:
+    """Talks to Ollama, vLLM, or any other OpenAI-compatible chat endpoint."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._model = settings.llm_model
+        self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key)
+
+    async def check(self) -> str | None:
+        """Return None if the endpoint and model are usable, else a message for the user."""
+        try:
+            models = await self._client.models.list()
+        except OpenAIError as exc:
+            return f"Cannot reach the LLM server at {self._client.base_url}: {exc}"
+        available = {model.id for model in models.data}
+        if self._model not in available:
+            return f"Model {self._model!r} is not available. Found: {sorted(available) or 'none'}"
+        return None
+
+    async def stream(
+        self, messages: list[Message], *, max_tokens: int, temperature: float
+    ) -> AsyncIterator[str]:
+        try:
+            response = await self._client.chat.completions.create(
+                model=self._model,
+                messages=messages,  # type: ignore[arg-type]
+                max_tokens=max_tokens,
+                temperature=temperature,
+                stream=True,
+            )
+            async for chunk in response:
+                if chunk.choices and (delta := chunk.choices[0].delta.content):
+                    yield delta
+        except OpenAIError as exc:
+            raise LLMError(str(exc)) from exc
+
+    async def json(
+        self, messages: list[Message], schema: dict[str, Any], *, max_tokens: int = 100
+    ) -> dict[str, Any] | None:
+        try:
+            response = await self._client.chat.completions.create(
+                model=self._model,
+                messages=messages,  # type: ignore[arg-type]
+                max_tokens=max_tokens,
+                temperature=0,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {"name": "output", "schema": schema, "strict": True},
+                },
+            )
+            parsed = json.loads(response.choices[0].message.content or "")
+        except (OpenAIError, json.JSONDecodeError, IndexError) as exc:
+            log.warning("Structured LLM call failed: %s", exc)
+            return None
+        return parsed if isinstance(parsed, dict) else None

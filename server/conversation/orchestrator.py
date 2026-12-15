@@ -1,0 +1,457 @@
+"""The state machine that owns the conversation.
+
+The code decides what happens; the model only writes chat replies and classifies short
+texts. Offers, questionnaire wording, scores and crisis responses are all fixed text.
+
+    CHAT --theme evidence--> OFFER --yes--> ASSESSMENT --done--> RESULTS --> CHAT
+    any state --crisis signal--> CRISIS (scripted) --> CHAT in safety mode
+
+Each handler is an async generator of events: `Speak` (text to say aloud) and `UIEvent`
+(something to show on screen). The terminal chat and the voice pipeline both consume them.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+from server.assessments.answer_parser import Intent, match_option, parse_answer
+from server.assessments.engine import AssessmentSession
+from server.assessments.models import Catalog, Instrument
+from server.assessments.scoring import Result
+from server.config import Settings
+from server.conversation import prompts
+from server.conversation.themes import OfferPolicy, ThemeDetector
+from server.conversation.yesno import YesNo, classify_yes_no, match_yes_no
+from server.llm import LLM, LLMError, Message
+from server.safety import scripts
+from server.safety.crisis import CrisisDetector, Risk
+from server.safety.resources import resources_payload
+
+log = logging.getLogger(__name__)
+
+
+class State(StrEnum):
+    CHAT = "chat"
+    OFFER = "offer"
+    ASSESSMENT = "assessment"
+    RESULTS = "results"
+    CRISIS = "crisis"
+
+
+class CrisisStep(StrEnum):
+    CHECK_IN = "check_in"  # asked whether they are having thoughts of suicide or self-harm
+    ASK_SAFETY = "ask_safety"  # gave resources and asked whether they are safe right now
+
+
+@dataclass(frozen=True)
+class Speak:
+    text: str
+    scripted: bool = False  # True for fixed text, False for a streamed model delta
+
+
+@dataclass(frozen=True)
+class UIEvent:
+    kind: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+Event = Speak | UIEvent
+
+
+class Orchestrator:
+    def __init__(self, llm: LLM, catalog: Catalog, settings: Settings | None = None) -> None:
+        self._llm = llm
+        self._catalog = catalog
+        self._settings = settings or Settings()
+        self._crisis = CrisisDetector(llm)
+        self._themes = ThemeDetector(llm, catalog)
+        self._policy = OfferPolicy(catalog, self._settings)
+
+        self.state = State.CHAT
+        self.safety_mode = False
+        self.history: list[Message] = []
+        self.results: list[Result] = []
+
+        self._notes: list[str] = []
+        self._turn = 0
+        self._pending_offer: Instrument | None = None
+        self._session: AssessmentSession | None = None
+        self._assessment_start = 0
+        self._unclear_count = 0
+        self._crisis_step: CrisisStep | None = None
+        self._last_check_in_turn: int | None = None
+        self._last_urge_turn: int | None = None
+        self._flagged_turns = 0
+
+    # --- Public API ----------------------------------------------------------------
+
+    async def start(self) -> AsyncIterator[Event]:
+        yield self._set_state(State.CHAT)
+        yield self._script(scripts.GREETING)
+
+    async def handle_user_turn(self, text: str) -> AsyncIterator[Event]:
+        text = text.strip()
+        if not text:
+            return
+        self._turn += 1
+        previous = self._last_assistant_text()
+        routine = self._is_routine_answer(text)
+        self._remember("user", text)
+
+        assessment = await self._crisis.assess(text, previous, use_classifier=not routine)
+        risk = assessment.risk
+        if risk is not Risk.NONE:
+            log.info("Crisis signal %s (rule=%r)", risk.name, assessment.rule_match)
+        if risk is Risk.POSSIBLE and self.state is not State.CRISIS and self._checked_in_recently():
+            risk = Risk.NONE
+
+        if risk is not Risk.NONE or self.state is State.CRISIS:
+            handler = self._crisis_turn(text, risk)
+        elif self.state is State.OFFER:
+            handler = self._offer_turn(text)
+        elif self.state is State.ASSESSMENT:
+            handler = self._assessment_turn(text)
+        else:
+            handler = self._chat_turn(text)
+        async for event in handler:
+            yield event
+
+    async def handle_option_selected(self, value: int) -> AsyncIterator[Event]:
+        """The person tapped an answer on screen during an assessment."""
+        if self.state is not State.ASSESSMENT or self._session is None:
+            return
+        if value not in {option.value for option in self._session.current_options()}:
+            return
+        async for event in self._record_answer(value):
+            yield event
+
+    # --- Chat ----------------------------------------------------------------------
+
+    async def _chat_turn(self, text: str, *, flagged: bool = False) -> AsyncIterator[Event]:
+        offer: Instrument | None = None
+        if not self.safety_mode:
+            requested = await self._themes.detect_request(text)
+            if requested is not None and not self._policy.is_completed(requested.id):
+                async for event in self._start_assessment(requested, scripts.REQUEST_ACCEPTED):
+                    yield event
+                return
+            offer = self._policy.next_offer()
+
+        async for event in self._reply(offer_turn=offer is not None):
+            yield event
+
+        if offer is not None:
+            self._pending_offer = offer
+            self._policy.mark_offered(offer.id)
+            yield self._set_state(State.OFFER)
+            yield UIEvent("offer", {"instrument": offer.id, "name": offer.name})
+            yield self._script(offer.offer)
+
+        if flagged:
+            self._flagged_turns += 1
+            if self._flagged_turns % self._settings.crisis_reminder_every == 0:
+                yield self._script(scripts.REMINDER)
+
+        if not self.safety_mode:
+            self._policy.observe(await self._themes.detect(text))
+
+    async def _reply(self, *, offer_turn: bool = False) -> AsyncIterator[Event]:
+        """Stream the model's reply for the current history."""
+        parts: list[str] = []
+        try:
+            async for delta in self._llm.stream(
+                self._messages(offer_turn=offer_turn),
+                max_tokens=self._settings.reply_max_tokens,
+                temperature=self._settings.llm_temperature,
+            ):
+                parts.append(delta)
+                yield Speak(delta)
+        except LLMError as exc:
+            log.warning("Chat reply failed: %s", exc)
+        reply = "".join(parts).strip()
+        if reply:
+            self._remember("assistant", reply)
+        else:
+            yield self._script(scripts.LLM_FAILED)
+
+    # --- Offer ---------------------------------------------------------------------
+
+    async def _offer_turn(self, text: str) -> AsyncIterator[Event]:
+        instrument = self._pending_offer
+        self._pending_offer = None
+        if instrument is None:  # should not happen; recover into chat
+            yield self._set_state(State.CHAT)
+            async for event in self._chat_turn(text):
+                yield event
+            return
+
+        answer = await classify_yes_no(self._llm, instrument.offer, text)
+        if answer is YesNo.YES:
+            async for event in self._start_assessment(instrument):
+                yield event
+            return
+
+        self._policy.mark_declined(instrument.id)
+        yield self._set_state(State.CHAT)
+        if answer is YesNo.NO:
+            yield self._script(scripts.OFFER_DECLINED)
+        else:  # they moved on to something else: follow them
+            async for event in self._chat_turn(text):
+                yield event
+
+    # --- Assessment ----------------------------------------------------------------
+
+    async def _start_assessment(
+        self, instrument: Instrument, prefix: str = ""
+    ) -> AsyncIterator[Event]:
+        self._assessment_start = len(self.history)
+        self._session = AssessmentSession(instrument)
+        self._unclear_count = 0
+        yield self._set_state(State.ASSESSMENT)
+        yield self._item_event()
+        yield self._script(prefix + self._session.opening())
+
+    async def _assessment_turn(self, text: str) -> AsyncIterator[Event]:
+        session = self._session
+        assert session is not None
+        parsed = await parse_answer(self._llm, session.instrument, session.current_item, text)
+
+        if parsed.intent is Intent.ANSWER and parsed.value is not None:
+            async for event in self._record_answer(parsed.value):
+                yield event
+        elif parsed.intent is Intent.REPEAT:
+            yield self._script(session.question(with_options=True))
+        elif parsed.intent is Intent.STOP:
+            self._policy.mark_declined(session.instrument.id)
+            self._close_assessment()
+            yield UIEvent("assessment_closed")
+            yield self._set_state(State.CHAT)
+            yield self._script(scripts.ASSESSMENT_STOPPED)
+        else:
+            self._unclear_count += 1
+            reprompt = scripts.ANSWER_UNCLEAR + " " + session.question(with_options=True)
+            if self._unclear_count >= 2:
+                reprompt += " " + scripts.ANSWER_UNCLEAR_AGAIN
+            yield self._script(reprompt)
+
+    async def _record_answer(self, value: int) -> AsyncIterator[Event]:
+        session = self._session
+        assert session is not None
+        instrument = session.instrument
+        item = session.current_item
+        outcome = session.record(value)
+        self._unclear_count = 0
+
+        if outcome.flagged:
+            label = next(o.label for o in instrument.options_for(item) if o.value == value)
+            self._notes.append(
+                f'While answering {instrument.name}, the person answered "{label}" to the '
+                f'item "{item.text}".'
+            )
+            if session.is_complete:
+                yield UIEvent("result", self._finish_assessment())
+            else:
+                self._close_assessment()
+                yield UIEvent("assessment_closed")
+            async for event in self._main_crisis_script(scripts.ITEM_FLAG_PREFIX):
+                yield event
+        elif session.is_complete:
+            payload = self._finish_assessment()
+            result = self.results[-1]
+            yield self._set_state(State.RESULTS)
+            yield UIEvent("result", payload)
+            yield self._script(scripts.results_speech(instrument, result))
+            yield self._set_state(State.CHAT)
+        else:
+            yield self._item_event()
+            yield self._script(session.question())
+
+    def _finish_assessment(self) -> dict[str, Any]:
+        """Score the completed assessment, record it, and return the result card data."""
+        session = self._session
+        assert session is not None
+        result = session.result()
+        self._close_assessment()
+        self.results.append(result)
+        self._policy.mark_completed(result.instrument_id)
+        self._notes.append(
+            f"The person completed {result.instrument_name} in this conversation and the app "
+            f"scored it: {result.total} out of {result.max_total}, in the "
+            f'"{result.band.label}" range. This is a screening result, not a diagnosis.'
+        )
+        return {
+            "instrument": result.instrument_id,
+            "name": result.instrument_name,
+            "total": result.total,
+            "max_total": result.max_total,
+            "band": result.band.label,
+            "meaning": result.band.meaning,
+            "next_step": result.band.next_step,
+        }
+
+    def _close_assessment(self) -> None:
+        """Leave assessment mode and drop its item-by-item exchange from the chat history."""
+        del self.history[self._assessment_start :]
+        self._session = None
+        self._unclear_count = 0
+
+    def _item_event(self) -> UIEvent:
+        session = self._session
+        assert session is not None
+        number, total = session.progress
+        return UIEvent(
+            "item",
+            {
+                "instrument": session.instrument.id,
+                "name": session.instrument.name,
+                "number": number,
+                "total": total,
+                "stem": session.instrument.stem,
+                "text": session.current_item.text,
+                "options": [
+                    {"value": option.value, "label": option.label}
+                    for option in session.current_options()
+                ],
+            },
+        )
+
+    # --- Crisis --------------------------------------------------------------------
+
+    async def _crisis_turn(self, text: str, risk: Risk) -> AsyncIterator[Event]:
+        if self._session is not None:
+            self._close_assessment()
+            self._remember("user", text)  # closing dropped it along with the item exchange
+            yield UIEvent("assessment_closed")
+        self._pending_offer = None
+        step, self._crisis_step = self._crisis_step, None
+
+        if risk is Risk.IMMINENT:
+            handler = self._urge(text)
+        elif self.safety_mode:
+            handler = self._safety_chat(text)
+        elif step is CrisisStep.ASK_SAFETY:
+            safe = await classify_yes_no(self._llm, scripts.SAFE_QUESTION, text)
+            handler = self._safe_now() if safe is YesNo.YES else self._urge(text)
+        elif step is CrisisStep.CHECK_IN:
+            handler = await self._after_check_in(text, risk)
+        elif risk is Risk.CLEAR:
+            handler = self._main_crisis_script()
+        else:
+            handler = self._check_in()
+        async for event in handler:
+            yield event
+
+    async def _after_check_in(self, text: str, risk: Risk) -> AsyncIterator[Event]:
+        if risk >= Risk.CLEAR:
+            return self._main_crisis_script()
+        answer = await classify_yes_no(self._llm, scripts.CHECK_IN_QUESTION, text)
+        if answer is YesNo.YES or (answer is YesNo.UNCLEAR and risk is Risk.POSSIBLE):
+            return self._main_crisis_script()
+        return self._back_to_chat(
+            scripts.CHECK_IN_NO if answer is YesNo.NO else scripts.CHECK_IN_UNCLEAR
+        )
+
+    async def _check_in(self) -> AsyncIterator[Event]:
+        self._crisis_step = CrisisStep.CHECK_IN
+        self._last_check_in_turn = self._turn
+        yield self._set_state(State.CRISIS)
+        yield self._script(scripts.CHECK_IN)
+
+    async def _back_to_chat(self, line: str) -> AsyncIterator[Event]:
+        self._last_check_in_turn = self._turn
+        yield self._set_state(State.CHAT)
+        yield self._script(line)
+
+    async def _main_crisis_script(self, prefix: str = "") -> AsyncIterator[Event]:
+        self._crisis_step = CrisisStep.ASK_SAFETY
+        self._policy.disable()
+        yield self._set_state(State.CRISIS)
+        yield UIEvent("crisis_resources", {"resources": resources_payload()})
+        yield self._script(prefix + scripts.CRISIS_MAIN)
+
+    async def _safe_now(self) -> AsyncIterator[Event]:
+        self._enter_safety_mode()
+        yield self._set_state(State.CHAT)
+        yield self._script(scripts.SAFE_NOW)
+
+    async def _urge(self, text: str) -> AsyncIterator[Event]:
+        """Urge immediate help. Avoid repeating the same script on back-to-back turns."""
+        self._enter_safety_mode()
+        yield self._set_state(State.CHAT)
+        yield UIEvent("crisis_resources", {"resources": resources_payload()})
+        recently = (
+            self._last_urge_turn is not None
+            and self._turn - self._last_urge_turn < self._settings.urge_repeat_turns
+        )
+        if recently:
+            async for event in self._chat_turn(text):
+                yield event
+            yield self._script(scripts.REMINDER)
+        else:
+            self._last_urge_turn = self._turn
+            yield self._script(scripts.URGE)
+
+    async def _safety_chat(self, text: str) -> AsyncIterator[Event]:
+        """A flagged turn after the protocol has already run: listen, remind now and then."""
+        yield self._set_state(State.CHAT)
+        async for event in self._chat_turn(text, flagged=True):
+            yield event
+
+    def _enter_safety_mode(self) -> None:
+        self.safety_mode = True
+        self._policy.disable()
+
+    def _checked_in_recently(self) -> bool:
+        return (
+            self._last_check_in_turn is not None
+            and self._turn - self._last_check_in_turn <= self._settings.check_in_cooldown_turns
+        )
+
+    # --- Helpers -------------------------------------------------------------------
+
+    def _is_routine_answer(self, text: str) -> bool:
+        """A plain option or yes/no answer needs no model-based crisis check (rules still run)."""
+        if self.state is State.ASSESSMENT and self._session is not None:
+            return match_option(text, self._session.current_options()) is not None
+        if self.state is State.OFFER:
+            return match_yes_no(text) is not None
+        return False
+
+    def _set_state(self, state: State) -> UIEvent:
+        self.state = state
+        return UIEvent("state", {"state": state.value})
+
+    def _script(self, text: str) -> Speak:
+        self._remember("assistant", text)
+        return Speak(text, scripted=True)
+
+    def _remember(self, role: str, content: str) -> None:
+        self.history.append({"role": role, "content": content})
+
+    def _last_assistant_text(self) -> str | None:
+        for message in reversed(self.history):
+            if message["role"] == "assistant":
+                return message["content"]
+        return None
+
+    def _messages(self, *, offer_turn: bool = False) -> list[Message]:
+        """System prompt plus recent history, with strictly alternating roles."""
+        system = prompts.build_system_prompt(
+            self._catalog.prompt_facts(),
+            notes=self._notes,
+            safety_mode=self.safety_mode,
+            offer_turn=offer_turn,
+        )
+        merged: list[Message] = []
+        for message in self.history[-self._settings.history_max_messages :]:
+            if merged and merged[-1]["role"] == message["role"]:
+                merged[-1]["content"] += "\n" + message["content"]
+            else:
+                merged.append(dict(message))
+        if merged and merged[0]["role"] == "assistant":
+            merged.insert(0, {"role": "user", "content": prompts.CONVERSATION_START})
+        return [{"role": "system", "content": system}, *merged]
