@@ -57,7 +57,7 @@ async def main() -> int:
 
     for case in cases["requests"]:
         found = await detector.detect_request(case["text"])
-        got = found.id if found else "none"
+        got = "none" if found is None else found if isinstance(found, str) else found.id
         if got not in case["expect"]:
             wrong["requests"] += 1
             print(f"  request: expect {'/'.join(case['expect'])}, got {got}\n      {case['text']}")

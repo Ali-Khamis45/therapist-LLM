@@ -57,6 +57,13 @@ yes_no:
 
 # Is the person asking to take a questionnaire right now? Result: an instrument id or none.
 requests:
+  # From a real session: no questionnaire named. "any" lets the app offer or list them.
+  - {text: "Can we do some assessments or task here, so that I can feel more better because I see a real therapy.", expect: [any]}
+  - {text: "Can we do some assessments?", expect: [any]}
+  - {text: "Is there a test I can take right now?", expect: [any]}
+  - {text: "Do you have any questionnaires we could do?", expect: [any]}
+  - {text: "Sure, I want to take this questionnaire", expect: [any]}
+  - {text: "Can you assess me?", expect: [any]}
   - {text: "Can I take an anxiety test?", expect: [gad7]}
   - {text: "Can you give me the depression questionnaire?", expect: [phq9]}
   - {text: "I'd like to do the PHQ-9", expect: [phq9]}

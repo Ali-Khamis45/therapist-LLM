@@ -37,14 +37,19 @@ class LLM(Protocol):
 class OpenAICompatLLM:
     """Talks to Ollama, vLLM, or any other OpenAI-compatible chat endpoint."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, keep_loaded: bool = False) -> None:
+        """`keep_loaded` is for the running app, with Ollama: see `reload`."""
         self._model = settings.llm_model
+        self._keep_loaded = keep_loaded
         try:
             extra = json.loads(settings.llm_extra_body) if settings.llm_extra_body else None
         except json.JSONDecodeError as exc:
             raise ValueError(f"COMPANION_LLM_EXTRA_BODY is not valid JSON: {exc}") from exc
         if extra is not None and not isinstance(extra, dict):
             raise ValueError("COMPANION_LLM_EXTRA_BODY must be a JSON object")
+        if keep_loaded:
+            # Ollama: do not unload the model after a few idle minutes.
+            extra = {**(extra or {}), "keep_alive": "-1m"}
         self._extra_body: dict[str, Any] | None = extra
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key)
 
@@ -61,15 +66,36 @@ class OpenAICompatLLM:
 
     async def warm(self) -> None:
         """Load the model into memory so the first real reply is not delayed."""
+        await self._touch(self._extra_body)
+
+    async def reload(self) -> None:
+        """Ollama: load the model afresh, now, and keep it loaded.
+
+        Ollama decides how much of a model goes on the GPU at the moment it loads it,
+        from the memory free right then. Loaded after the speech models, about a quarter
+        of a 4B model ends up on the CPU on a 6 GB card, which is slower and changes its
+        answers slightly. So the app loads it first, and never lets it be unloaded and
+        loaded again later while the speech models are in the way.
+        """
+        if self._keep_loaded:
+            await self.unload()
+        await self.warm()
+
+    async def unload(self) -> None:
+        """Ollama: free the model's memory (when the app exits)."""
+        if self._keep_loaded:
+            await self._touch({**(self._extra_body or {}), "keep_alive": 0})
+
+    async def _touch(self, extra_body: dict[str, Any] | None) -> None:
         try:
             await self._client.chat.completions.create(
                 model=self._model,
                 messages=[{"role": "user", "content": "Hi"}],
                 max_tokens=1,
-                extra_body=self._extra_body,
+                extra_body=extra_body,
             )
         except OpenAIError as exc:
-            log.warning("Could not warm the model: %s", exc)
+            log.warning("Could not reach the model: %s", exc)
 
     async def stream(
         self, messages: list[Message], *, max_tokens: int, temperature: float

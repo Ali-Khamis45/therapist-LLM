@@ -16,6 +16,9 @@ summary: >-
   below 50 suggests poor wellbeing and is a reason to look further, for example with the
   PHQ-9. It is a wellbeing measure, not a diagnosis.
 themes: []
+topic: general wellbeing
+topic_words: [wellbeing, well being, general, overall]
+menu_order: 3
 offer: >-
   If you'd like, I can take you through a very short wellbeing check called the WHO-5.
   It's five statements about how you've been feeling over the last two weeks, and it

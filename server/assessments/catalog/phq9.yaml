@@ -12,6 +12,9 @@ summary: >-
   severe and 20-27 severe. It is a screening tool: a high score suggests talking to a
   professional, and only a clinician can diagnose depression.
 themes: [low_mood]
+topic: low mood
+topic_words: [mood, depression, depressed, depressive, sad, sadness]
+menu_order: 1
 offer: >-
   If you'd like, I can take you through a short questionnaire called the PHQ-9. It's
   nine questions about your mood over the last two weeks, and many people find it a

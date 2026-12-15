@@ -12,6 +12,9 @@ summary: >-
   a screening tool: a high score suggests talking to a professional, and only a
   clinician can diagnose an anxiety disorder.
 themes: [anxiety]
+topic: anxiety
+topic_words: [anxiety, anxious, worry, worrying, worries, nervous]
+menu_order: 2
 offer: >-
   If you'd like, I can take you through a short questionnaire called the GAD-7. It's
   seven questions about worry and anxiety over the last two weeks, and many people

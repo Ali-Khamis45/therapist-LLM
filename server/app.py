@@ -54,7 +54,7 @@ def parse_ice_servers(raw: str) -> list[dict]:
 
 
 settings = Settings.from_env()
-llm = OpenAICompatLLM(settings)
+llm = OpenAICompatLLM(settings, keep_loaded=settings.llm_keep_loaded)
 catalog = load_catalog()
 ice_servers = parse_ice_servers(settings.ice_servers)
 handler = SmallWebRTCRequestHandler(
@@ -74,10 +74,14 @@ handler = SmallWebRTCRequestHandler(
 async def lifespan(app: FastAPI):
     if problem := await llm.check():
         log.error("%s", problem)
+    else:
+        # The language model goes onto the GPU first: see OpenAICompatLLM.reload.
+        await llm.reload()
     # Load Whisper and Kokoro once, before anyone connects. The first run downloads them.
     await asyncio.to_thread(load_speech_models, settings)
     yield
     await handler.close()
+    await llm.unload()
 
 
 app = FastAPI(title="Wellbeing companion", lifespan=lifespan)

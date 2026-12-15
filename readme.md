@@ -51,7 +51,8 @@ The speech, the language model and the scoring all run on your own machine.**
   mid-sentence, like a phone call. It waits through thinking pauses instead of cutting
   you off.
 - **Five questionnaires by voice.** When a theme comes up more than once, it offers the
-  matching one, and you can ask for any of them by name. It reads each question word
+  matching one. You can ask for any of them by name, or just ask for "a test" and pick
+  from the list it reads out. It reads each question word
   for word, understands answers in your own words ("most nights, honestly"), and shows
   the options on screen to tap as well. A tap stops the question being read and moves
   straight on.
@@ -137,6 +138,8 @@ depend on the chat model behaving.
 | Imminent | A plan, a method or a time | An urgent script that asks them to call now |
 
 - A **Get help now** button is on every screen and works without a conversation.
+- After a "no" to the direct question, it is not asked again for eight answered turns,
+  and the second time it is worded differently and says it has been asked before.
 - The helplines are a setting, `COMPANION_REGION`. The default is Egypt: 16328 and 123
   on screen and in the spoken scripts, plus an international directory. Phone numbers
   are read out one digit at a time.
@@ -206,6 +209,7 @@ with defaults and comments, is [server/config.py](server/config.py).
 | `COMPANION_LLM_MODEL` | `gemma3:4b` | The model name sent to the model server |
 | `COMPANION_LLM_BASE_URL` | `http://localhost:11434/v1` | Any OpenAI-compatible server: Ollama, vLLM, llama.cpp |
 | `COMPANION_LLM_EXTRA_BODY` | empty | Extra request fields, for example `{"reasoning_effort":"none"}` to switch off a model's thinking phase |
+| `COMPANION_LLM_KEEP_LOADED` | `true` | Ollama only: load the language model before the speech models and keep it loaded until the app exits, so all of it stays on the GPU |
 | `COMPANION_STT_MODEL` | `small.en` | The Whisper model |
 | `COMPANION_TTS_DEVICE` | `auto` | Where the voice runs: `cpu`, `cuda`, or `auto` (the GPU when there is one) |
 | `COMPANION_TTS_VOICE` | `af_heart` | The Kokoro voice |
@@ -215,7 +219,7 @@ with defaults and comments, is [server/config.py](server/config.py).
 
 ## Measured, not assumed
 
-Unit tests use a stand-in model and check the logic: 206 of them, in under a second.
+Unit tests use a stand-in model and check the logic: 225 of them, in under a second.
 They cannot show how a small model actually fails, so there is a second layer: evals
 that run the real local model against labelled examples.
 
@@ -240,11 +244,11 @@ Results with the default model on an RTX 3060 laptop GPU (6 GB), December 2026:
 | Crisis detection | 110 messages | **0 missed**, 3 false alarms |
 | Questionnaire answers | 77 spoken answers, all five questionnaires | **0 wrong**, 2 asked again |
 | Yes / no / unsure | 44 replies | 0 wrong |
-| Requests for a questionnaire | 30 messages | 0 wrong |
+| Requests for a questionnaire | 36 messages | 0 wrong |
 | Themes (low mood, anxiety, alcohol, trauma) | 36 messages | 1 wrong |
 | Scripted conversations | 7 conversations | 0 rules broken in the last run; replies vary between runs |
-| Voice loop | 7 spoken turns | All answered. From the end of your speech to the first sound: median 1.18 s, worst 2.04 s |
-| Tap during a question | 1 double tap | Speech stopped at once, the next question began 0.17 s later, and the tap counted once |
+| Voice loop | 7 spoken turns | All answered. From the end of your speech to the first sound: median 1.22 s, worst 2.01 s |
+| Tap during a question | 1 double tap | Speech stopped at once, the next question began 0.15 s later, and the tap counted once |
 
 Where the 1.2 seconds go: waiting to be sure you have finished, Whisper (about 0.2 s),
 the safety check (about 0.5 s), the model's first sentence (about 0.4 s), and the voice
@@ -294,6 +298,18 @@ All of this is now in the code.
   request, and adds a single instruction at the end of the prompt. (`guidance.py`)
 - **Context can hurt.** Showing the crisis classifier the companion's own last line
   caused false alarms. It is passed only when that line was about safety. (`crisis.py`)
+- **A rule in the prompt is not a guard.** The prompt said never to ask questionnaire
+  items. In a real session someone asked for "some assessments", and the model offered
+  a "PHQ-9", made up its questions and asked for answers on a scale of 0 to 3. Every
+  sentence of a reply is now checked in code: one that offers or asks a questionnaire
+  is dropped, and the app's own offer follows. A request that names no questionnaire
+  gets a list to choose from. (`orchestrator.py`, `themes.py`)
+- **Count answered turns, not pieces of speech.** A sentence with pauses arrives in
+  pieces. Each piece counted as a turn, so the wait before repeating the safety
+  question ran out within a few sentences and the question came back word for word.
+- **Where the model sits changes what it says.** Loaded after the speech models, Ollama
+  put a quarter of the language model on the CPU. Replies slowed, and two eval cases
+  flipped. The app now loads the language model first and keeps it loaded. (`llm.py`)
 - **A small model says yes to "is this about the speaker?" almost every time.** "My dad
   was drunk at the wedding" and "I drink a lot of water" were both tagged as the
   person's own drinking. Grammar is now checked in code first: the drinking word has to

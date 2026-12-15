@@ -19,21 +19,30 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 
 export class Transcript {
   private botLine: HTMLParagraphElement | null = null;
+  private userLine: HTMLParagraphElement | null = null;
 
   constructor(private readonly list: HTMLOListElement) {}
 
   clear(): void {
     this.list.replaceChildren();
     this.botLine = null;
+    this.userLine = null;
   }
 
+  /**
+   * Speech is recognised one breath at a time, so a sentence with a pause in it arrives
+   * in pieces. Pieces are joined into one entry until the companion speaks.
+   */
   addUser(text: string): void {
     this.botLine = null;
-    this.add("user", "You", text);
+    if (this.userLine) this.userLine.textContent = `${this.userLine.textContent} ${text}`;
+    else this.userLine = this.add("user", "You", text);
+    this.scrollToEnd();
   }
 
   /** Sentences of one reply arrive one at a time and are joined into a single entry. */
   addBot(text: string): void {
+    this.userLine = null;
     if (this.botLine) this.botLine.textContent = `${this.botLine.textContent} ${text}`;
     else this.botLine = this.add("bot", "Companion", text);
     this.scrollToEnd();

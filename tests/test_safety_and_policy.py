@@ -310,3 +310,14 @@ def test_helpline_numbers_are_read_digit_by_digit():
             assert not any(
                 number in spoken.replace("findahelpline.com", "") for number in region.numbers
             ), (region.code, name)
+
+
+async def test_any_questionnaire_is_settled_in_code(llm, catalog):
+    detector = ThemeDetector(llm, catalog)
+    llm.answers["request"] = "any"
+    # A topic word names the questionnaire.
+    assert (await detector.detect_request("Is there some kind of mood quiz I can do?")).id == "phq9"
+    # Worded as a request, nothing named.
+    assert await detector.detect_request("Can we do some assessments here?") == "any"
+    # Not worded as a request, whatever the model says.
+    assert await detector.detect_request("I have a big test tomorrow and I'm nervous.") is None

@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
+from typing import Literal
 
 from server.assessments.models import Catalog, Instrument
 from server.config import Settings
@@ -103,10 +104,17 @@ _CODE_CHECKS = {"alcohol": _own_drinking}
 # A cheap filter: the model is only asked when the message could be a request at all:
 # it names a kind of questionnaire, and it is said by or to someone ("can I", "test me",
 # "let's"), which a remark about someone else's test is not.
+_REQUESTS_ONE = re.compile(
+    r"\b(can|could|may|shall|lets|let us|want|wanna|id like|d like|would like|is there|"
+    r"are there|do you have|have you got|give me|test me|assess me|ask me)\b"
+)
+ANY: Literal["any"] = "any"  # asked for a questionnaire, did not say which
+
 _ASKS = re.compile(r"\b(i|id|ill|im|ive|me|we|us|lets|you|please)\b")
 _REQUEST_HINT = re.compile(
-    r"\b(questionnaires?|quiz|tests?|tested|screen|screener|screening|assessment|survey|"
-    r"checklist|check in|index|score me|audit|pcl|who five|who 5|"
+    r"\b(questionnaires?|quiz|quizzes|tests?|tested|screen|screeners?|screenings?|"
+    r"assessments?|assess|surveys?|checklists?|check in|index|score me|audit|pcl|who five|"
+    r"who 5|"
     r"(nine|seven|five|three|twenty|depression|anxiety|mood|worry|wellbeing|well being|"
     r"alcohol|drinking|trauma|ptsd) (questions|check))\b"
 )
@@ -214,9 +222,15 @@ class ThemeDetector:
         named = bool(_REQUEST_HINT.search(normalized)) or any(n in normalized for n in self._names)
         return named and bool(_ASKS.search(normalized))
 
-    async def detect_request(self, user_text: str) -> Instrument | None:
-        """The instrument the person is explicitly asking to take, if any."""
-        if not self.may_be_request(user_text):
+    async def detect_request(
+        self, user_text: str, *, force: bool = False
+    ) -> Instrument | Literal["any"] | None:
+        """The instrument the person is explicitly asking to take, if any.
+
+        ANY means they asked for a questionnaire without saying which. `force` skips the
+        cheap filter, for the turn right after they were asked which one they want.
+        """
+        if not force and not self.may_be_request(user_text):
             return None
         ids = [instrument.id for instrument in self._catalog]
         listed = "\n".join(f"- {i.id}: {i.name}, about {i.measures}" for i in self._catalog)
@@ -224,7 +238,7 @@ class ThemeDetector:
             "type": "object",
             "properties": {
                 "wants": {"type": "string"},
-                "request": {"type": "string", "enum": [*ids, "none"]},
+                "request": {"type": "string", "enum": [*ids, ANY, "none"]},
             },
             "required": ["wants", "request"],
             "additionalProperties": False,
@@ -238,7 +252,25 @@ class ThemeDetector:
             max_tokens=50,
         )
         requested = output.get("request") if output else None
+        if requested == ANY:
+            # The model reaches for "any" too readily, so code settles it. The message
+            # has to be worded as a request ("I have a big test tomorrow" is not), and a
+            # topic word in it names the questionnaire ("is there a mood quiz?").
+            if not force and not _REQUESTS_ONE.search(normalize(user_text)):
+                return None
+            return self.pick_by_topic(user_text, self._catalog) or ANY
         return self._catalog.get(requested) if isinstance(requested, str) else None
+
+    def pick_by_topic(self, user_text: str, among: Iterable[Instrument]) -> Instrument | None:
+        """The one instrument whose topic words are in the reply ("the anxiety one")."""
+        normalized = normalize(user_text)
+        hits = [
+            instrument
+            for instrument in among
+            if any(re.search(rf"\b{re.escape(w)}\b", normalized) for w in instrument.topic_words)
+            or normalize(instrument.name) in normalized
+        ]
+        return hits[0] if len(hits) == 1 else None
 
 
 class OfferPolicy:
@@ -279,6 +311,22 @@ class OfferPolicy:
                 continue
             evidence = max((self._evidence[theme] for theme in instrument.themes), default=0)
             if evidence >= settings.offer_min_theme_turns and evidence > best_evidence:
+                best, best_evidence = instrument, evidence
+        return best
+
+    def most_likely(self) -> Instrument | None:
+        """For someone who asked for "a questionnaire": the one their own words point to.
+
+        Any evidence at all is enough here, and the waiting rules for unprompted offers
+        do not apply, because they asked.
+        """
+        best: Instrument | None = None
+        best_evidence = 0
+        for instrument in self._catalog:
+            if instrument.id in self._completed:
+                continue
+            evidence = max((self._evidence[theme] for theme in instrument.themes), default=0)
+            if evidence > best_evidence:
                 best, best_evidence = instrument, evidence
         return best
 

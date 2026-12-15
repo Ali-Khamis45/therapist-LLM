@@ -20,6 +20,19 @@ LLM_FAILED = "Sorry, I lost my train of thought for a moment. Could you say that
 
 REQUEST_ACCEPTED = "Sure, we can do that now. "
 
+# They asked for "a questionnaire" and nothing so far says which one fits.
+CHOOSE = "Sure. I have a short questionnaire on each of these: {topics}. Which one would you like?"
+
+CHOOSE_AGAIN = (
+    "Sorry, I didn't catch which one. There's {topics}. Which would you like? "
+    "Or say no if you'd rather just talk."
+)
+
+NONE_LEFT = (
+    "We've been through every questionnaire I have. We can keep talking, though. "
+    "What's on your mind?"
+)
+
 OFFER_DECLINED = "No problem at all, we can just keep talking. What would you like to focus on?"
 
 ASSESSMENT_STOPPED = (
@@ -63,6 +76,19 @@ CHECK_IN = (
     "I want to pause for a moment, because what you just said matters. Sometimes when "
     "things feel this heavy, people have thoughts of ending their life or hurting "
     "themselves. Is that something you've been experiencing?"
+)
+
+# A second check-in in the same conversation. Repeating the first one word for word,
+# after the person has already answered it, sounds like nobody was listening.
+CHECK_IN_AGAIN = (
+    "I asked you this earlier, and I heard your answer. I'm asking once more only because "
+    "of what you just said. Have thoughts of ending your life or hurting yourself come up "
+    "at all?"
+)
+
+CHECK_IN_NO_AGAIN = (
+    "Okay. Thank you for telling me again. The help button stays on your screen if you "
+    "ever want it. Please, go on."
 )
 
 CHECK_IN_NO = (

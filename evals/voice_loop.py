@@ -135,6 +135,9 @@ async def main() -> int:
         print(problem, file=sys.stderr)
         return 2
 
+    # The language model first, as the app does: loaded after the speech models, part of
+    # it lands on the CPU.
+    await llm.warm()
     started = time.perf_counter()
     stages = build_stages(llm, load_catalog(), settings)
     print(

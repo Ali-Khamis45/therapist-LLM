@@ -630,3 +630,153 @@ async def test_split_answer_is_parsed_as_a_whole(orch, llm):
     llm.answers["choice"] = lambda messages: seen.append(messages[-1]["content"]) or "unclear"
     await say(orch, "it is hard to tell")
     assert "um I would say it is hard to tell" in seen[0]
+
+
+# --- Asking for "a questionnaire", and the chat model trying to run one ---------------
+
+
+async def test_asking_for_some_assessment_lists_the_topics_and_then_starts_the_pick(orch, llm):
+    llm.answers["request"] = "any"
+    events = await say(orch, "Can we do some assessments here so that I can feel better?")
+    assert orch.state is State.CHAT
+    said = spoken(events)
+    assert "low mood" in said and "anxiety" in said and said.endswith("Which one would you like?")
+    assert llm.stream_calls == []  # the chat model wrote none of this
+
+    llm.answers["request"] = "none"
+    events = await say(orch, "the anxiety one")
+    assert orch.state is State.ASSESSMENT
+    assert ui(events, "item")[0]["instrument"] == "gad7"
+
+
+async def test_asking_for_some_assessment_offers_the_one_their_words_point_to(orch, llm):
+    llm.answers["themes"] = ["low_mood"]
+    await say(orch, "I feel empty all the time lately")
+    llm.answers.update(themes=[], request="any")
+    events = await say(orch, "Is there a test I can do?")
+    assert orch.state is State.OFFER  # offered with its yes/no question, not just started
+    assert ui(events, "offer")[0]["instrument"] == "phq9"
+
+    llm.answers["choice"] = "yes"
+    events = await say(orch, "sure")
+    assert orch.state is State.ASSESSMENT
+    assert ui(events, "item")[0]["instrument"] == "phq9"
+
+
+async def test_after_the_topics_an_unrelated_reply_is_just_chat(orch, llm):
+    llm.answers["request"] = "any"
+    await say(orch, "Can we do an assessment?")
+    llm.answers["request"] = "none"
+    events = await say(orch, "Actually never mind, I am too tired")
+    assert orch.state is State.CHAT
+    assert spoken(events) == llm.reply
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I hear you. I can offer a short questionnaire to help us understand things better.",
+        "I hear you. Would you like to try the PHQ-9, which measures symptoms of depression?",
+        "I hear you. The first question is: little trouble falling asleep?",
+        "I hear you. On a scale of 0 to 3, how much of this have you experienced?",
+        "I hear you. Little interest or pleasure in doing things?",
+    ],
+)
+async def test_the_chat_model_cannot_offer_or_run_a_questionnaire_itself(orch, llm, reply):
+    llm.reply = reply
+    events = await say(orch, "I just feel flat")
+    said = spoken(events)
+    # Its own sentence is dropped, and the app's real offer or list of topics follows.
+    assert said.startswith("I hear you.")
+    assert "0 to 3" not in said and "first question" not in said
+    assert "falling asleep" not in said and "understand things better" not in said
+    if "PHQ-9" in reply:
+        assert orch.state is State.OFFER
+        assert ui(events, "offer")[0]["instrument"] == "phq9"
+    else:
+        assert said.endswith("Which one would you like?")
+
+
+async def test_the_chat_model_may_explain_a_questionnaire(orch, llm):
+    llm.reply = "The PHQ-9 is a nine-question checklist about symptoms of depression."
+    events = await say(orch, "What is that depression thing called?")
+    assert spoken(events) == llm.reply
+    assert orch.state is State.CHAT
+
+
+# --- Check-ins are not repeated word for word, or within a few sentences ---------------
+
+
+async def test_a_second_check_in_waits_and_is_worded_differently(orch, llm):
+    llm.answers["risk"] = "possible"
+    assert spoken(await say(orch, "Everything I had was built on her")) == local(scripts.CHECK_IN)
+    llm.answers["risk"] = "none"
+    assert spoken(await say(orch, "No, no, no")) == local(scripts.CHECK_IN_NO)
+
+    # More hints straight away do not bring the question back.
+    llm.answers["risk"] = "possible"
+    for _ in range(Settings().check_in_cooldown_turns):
+        assert spoken(await say(orch, "She ended everything")) == llm.reply
+
+    assert spoken(await say(orch, "Staying alive without her is the hard part")) == local(
+        scripts.CHECK_IN_AGAIN
+    )
+    llm.answers.update(risk="none", answer="no")
+    assert spoken(await say(orch, "I said no")) == local(scripts.CHECK_IN_NO_AGAIN)
+
+
+async def test_half_sentences_do_not_use_up_the_wait_before_a_second_check_in(orch, llm):
+    llm.answers["risk"] = "possible"
+    await say(orch, "Everything I had was built on her")
+    llm.answers["risk"] = "none"
+    await say(orch, "No")
+
+    # Ten pieces of one sentence, each cut off before it was answered.
+    llm.answers["risk"] = "possible"
+    for _ in range(10):
+        turn = orch.handle_user_turn("like")
+        await turn.__anext__()
+        await turn.aclose()
+    assert spoken(await say(orch, "she ended everything")) == llm.reply
+
+
+async def test_an_unclear_reply_to_which_one_is_asked_again(orch, llm):
+    llm.answers["request"] = "any"
+    first = spoken(await say(orch, "Can we do some assessments?"))
+    # Read out in a fixed order, the common ones first.
+    assert first.index("low mood") < first.index("anxiety") < first.index("general wellbeing")
+
+    for unclear in ("Tschül!", "Sure, sure."):
+        again = spoken(await say(orch, unclear))
+        assert again.startswith("Sorry, I didn't catch which one") and "anxiety" in again
+        assert orch.state is State.CHAT
+    assert llm.stream_calls == []  # the chat model was never asked to improvise
+
+    events = await say(orch, "Three.")
+    assert orch.state is State.ASSESSMENT
+    assert ui(events, "item")[0]["instrument"] == "who5"
+
+
+@pytest.mark.parametrize(
+    ("reply", "instrument"),
+    [
+        ("the first one", "phq9"),
+        ("number two", "gad7"),
+        ("the last one please", "pcl5"),
+        ("the one about drinking", "auditc"),
+        ("depression", "phq9"),
+    ],
+)
+async def test_picking_from_the_list(orch, llm, reply, instrument):
+    llm.answers["request"] = "any"
+    await say(orch, "Can we do some assessments?")
+    llm.answers["request"] = "none"
+    events = await say(orch, reply)
+    assert ui(events, "item")[0]["instrument"] == instrument
+
+
+async def test_saying_no_to_the_list_goes_back_to_talking(orch, llm):
+    llm.answers["request"] = "any"
+    await say(orch, "Can we do some assessments?")
+    assert spoken(await say(orch, "no")) == scripts.OFFER_DECLINED
+    assert spoken(await say(orch, "I just feel flat")) == llm.reply

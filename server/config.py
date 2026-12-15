@@ -20,6 +20,9 @@ class Settings:
     #   Ollama:  {"reasoning_effort": "none"}
     #   vLLM:    {"chat_template_kwargs": {"enable_thinking": false}}
     llm_extra_body: str = ""
+    # Ollama only. The app loads the model before the speech models and keeps it loaded
+    # until it exits, so all of it stays on the GPU. Turn off for other model servers.
+    llm_keep_loaded: bool = True
     # Start writing the reply while the safety check is still running, and hold it back
     # until the check has passed. Saves the length of the check on every chat turn, but
     # only on a server that really runs two requests at once (vLLM, or Ollama with
@@ -59,7 +62,7 @@ class Settings:
     # Safety.
     # Whose helplines are shown and spoken: "eg" (Egypt) or "us". See safety/resources.py.
     region: str = "eg"
-    check_in_cooldown_turns: int = 5  # do not repeat a "possible risk" check-in sooner
+    check_in_cooldown_turns: int = 8  # do not repeat a "possible risk" check-in sooner
     crisis_reminder_every: int = 3  # in safety mode, remind of resources every N flagged turns
     urge_repeat_turns: int = 3  # do not repeat the urgent script verbatim sooner
 

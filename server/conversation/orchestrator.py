@@ -29,7 +29,7 @@ from server.config import Settings
 from server.conversation import prompts
 from server.conversation.guidance import turn_note
 from server.conversation.speech import is_question, is_stock_opening, limit_sentences
-from server.conversation.themes import OfferPolicy, ThemeDetector
+from server.conversation.themes import ANY, OfferPolicy, ThemeDetector
 from server.conversation.yesno import YesNo, classify_yes_no, match_yes_no
 from server.llm import LLM, LLMError, Message
 from server.safety import scripts
@@ -41,6 +41,51 @@ log = logging.getLogger(__name__)
 
 # A message that asks the companion something. An offer of a questionnaire never lands on
 # such a turn: the person asked a question and gets an answer to it first.
+# Signs, in the chat model's own reply, that it is running a questionnaire by itself.
+_ASKS_AN_ITEM = re.compile(
+    r"\b((first|next|second|third|fourth|fifth|last|final) (question|item|statement)|"
+    r"question (number )?(one|two|three|four|five|\d+)|on a scale|scale (of|from)|"
+    r"(0|zero) to (3|three|4|four|5|five)|(1|one) to (5|five|10|ten))\b"
+)
+_QUESTIONNAIRE_WORD = re.compile(
+    r"\b(questionnaires?|checklists?|screenings?|screeners?|assessments?|quiz|quizzes|"
+    r"surveys?)\b"
+)
+_PROPOSES = re.compile(
+    r"\b(would you like|do you want|want|shall we|we could|we can|i can|i could|lets|let us|"
+    r"how about|ready)\b( \w+){0,6}? "
+    r"(try|take|do|start|begin|go through|run|complete|fill|answer|offer|give|ask)\b"
+)
+
+_POSITIONS = (
+    ("first", "1", "one"),
+    ("second", "2", "two"),
+    ("third", "3", "three"),
+    ("fourth", "4", "four"),
+    ("fifth", "5", "five"),
+)
+
+
+def _listed(instruments: list[Instrument]) -> str:
+    """ "low mood, anxiety, and drinking" """
+    topics = [instrument.topic for instrument in instruments]
+    return topics[0] if len(topics) == 1 else ", ".join(topics[:-1]) + ", and " + topics[-1]
+
+
+def _pick_by_position(text: str, instruments: list[Instrument]) -> Instrument | None:
+    """ "The third one", "number two", or just "three", for a list that was read out."""
+    words = normalize(text).split()
+    if len(words) > 4:
+        return None  # a sentence, not a pick: "I didn't sleep last night"
+    if "last" in words:
+        return instruments[-1]
+    bare = [word for word in words if word not in ("the", "number", "option", "please")]
+    for index, (ordinal, digit, number) in enumerate(_POSITIONS[: len(instruments)]):
+        if ordinal in words or bare in ([digit], [number]):
+            return instruments[index]
+    return None
+
+
 _ASKS_SOMETHING = re.compile(
     r"\?|\b(what (should|can|do|would)|how (do|can|should) i|any (ideas|advice|suggestions|tips)|"
     r"should i|can you|could you|do you (think|have|know)|are you|tell me)\b",
@@ -131,6 +176,18 @@ class Orchestrator:
         self._unclear_count = 0
         self._crisis_step: CrisisStep | None = None
         self._last_check_in_turn: int | None = None
+        self._check_ins = 0  # how many times the check-in question has been asked
+        self._choosing = False  # the topics were just listed; the next turn may pick one
+        self._choice_asks = 0  # times "which one?" has been asked again
+        self._took_over: Instrument | bool | None = None  # see _runs_questionnaire
+        # Item wordings, to recognise the chat model reciting one. Short ones are left
+        # out: three ordinary words turn up in ordinary sentences.
+        self._item_texts = [
+            text
+            for instrument in catalog
+            for item in instrument.items
+            if len((text := normalize(item.text)).split()) >= 4
+        ]
         self._last_urge_turn: int | None = None
         self._flagged_turns = 0
         self._safety_asked_again = False
@@ -149,7 +206,11 @@ class Orchestrator:
         text = " ".join(text.split())  # speech fragments arrive joined by runs of spaces
         if not text:
             return
-        self._turn += 1
+        # Counted once per turn that is answered. When the person carries on after a
+        # pause, the pieces are one turn; counting each piece used up the wait before a
+        # second check-in within a few sentences.
+        if not self._unhandled:
+            self._turn += 1
         previous = self._last_assistant_text()
         self._remember("user", text)
 
@@ -218,7 +279,9 @@ class Orchestrator:
         """
         if not self._settings.parallel_safety_check:
             return None
-        if self.state is not State.CHAT or self.safety_mode or self._themes.may_be_request(text):
+        if self.state is not State.CHAT or self.safety_mode or self._choosing:
+            return None
+        if self._themes.may_be_request(text):
             return None
         if not _ASKS_SOMETHING.search(text) and self._policy.next_offer() is not None:
             return None
@@ -260,7 +323,18 @@ class Orchestrator:
     ) -> AsyncIterator[Event]:
         offer: Instrument | None = None
         if not self.safety_mode:
+            if self._choosing:
+                handled = False
+                async for event in self._choice_turn(text):
+                    handled = True
+                    yield event
+                if handled:
+                    return
             requested = await self._themes.detect_request(text)
+            if requested == ANY:
+                async for event in self._offer_questionnaire():
+                    yield event
+                return
             if requested is not None and not self._policy.is_completed(requested.id):
                 async for event in self._start_assessment(requested, scripts.REQUEST_ACCEPTED):
                     yield event
@@ -271,6 +345,14 @@ class Orchestrator:
         stream = early.deltas() if early is not None and offer is None else None
         async for event in self._reply(text, offer_turn=offer is not None, stream=stream):
             yield event
+
+        # The chat model started to offer or run a questionnaire on its own. That part of
+        # its reply was dropped; the real offer, worded and scored by the app, goes here.
+        took_over, self._took_over = self._took_over, None
+        if took_over is not None and offer is None:
+            named = took_over if isinstance(took_over, Instrument) else None
+            async for event in self._offer_questionnaire(named):
+                yield event
 
         if offer is not None:
             self._pending_offer = offer
@@ -286,6 +368,79 @@ class Orchestrator:
 
         if not self.safety_mode:
             self._policy.observe(await self._themes.detect(text))
+
+    async def _choice_turn(self, text: str) -> AsyncIterator[Event]:
+        """The reply to "which one would you like?".
+
+        Yields nothing when the reply is about something else; the turn is then handled
+        as ordinary chat.
+        """
+        self._choosing = False
+        available = self._open_instruments()
+        picked = self._themes.pick_by_topic(text, available) or _pick_by_position(text, available)
+        answer = match_yes_no(text)
+        words = len(normalize(text).split())
+        asked_again = False
+        if picked is None and answer is None and words > 2:
+            requested = await self._themes.detect_request(text, force=True)
+            if isinstance(requested, Instrument) and requested in available:
+                picked = requested
+            asked_again = requested == ANY
+        if picked is not None:
+            async for event in self._start_assessment(picked, scripts.REQUEST_ACCEPTED):
+                yield event
+        elif answer is YesNo.NO:
+            yield self._script(scripts.OFFER_DECLINED)
+        elif (answer is YesNo.YES or asked_again or words <= 2) and self._choice_asks < 2:
+            # "Sure", a misheard word, or the same request again: none of them a choice.
+            self._choice_asks += 1
+            self._choosing = True
+            yield self._script(scripts.CHOOSE_AGAIN.format(topics=_listed(available)))
+
+    def _open_instruments(self) -> list[Instrument]:
+        """Questionnaires not yet completed, in the order they are read out."""
+        available = [i for i in self._catalog if not self._policy.is_completed(i.id)]
+        return sorted(available, key=lambda instrument: instrument.menu_order)
+
+    async def _offer_questionnaire(self, named: Instrument | None = None) -> AsyncIterator[Event]:
+        """They want a questionnaire and have not said which one.
+
+        If what they have said so far points to one, that one is offered with its own
+        yes/no question. Otherwise the topics are listed and they choose.
+        """
+        available = self._open_instruments()
+        if not available:
+            yield self._script(scripts.NONE_LEFT)
+            return
+        pick = named if named in available else self._policy.most_likely()
+        if pick is None and len(available) == 1:
+            pick = available[0]
+        if pick is not None:
+            self._pending_offer = pick
+            self._policy.mark_offered(pick.id)
+            yield self._set_state(State.OFFER)
+            yield UIEvent("offer", {"instrument": pick.id, "name": pick.name})
+            yield self._script(pick.offer)
+            return
+        self._choosing = True
+        self._choice_asks = 0
+        yield self._script(scripts.CHOOSE.format(topics=_listed(available)))
+
+    def _runs_questionnaire(self, sentence: str) -> Instrument | bool:
+        """Whether a sentence of the chat model's reply offers or asks a questionnaire.
+
+        The model is told not to, and sometimes does anyway, with items it makes up.
+        Explaining what a questionnaire measures is fine and is not matched.
+        """
+        normalized = normalize(sentence)
+        named = next((i for i in self._catalog if normalize(i.name) in normalized), None)
+        asks_item = any(text in normalized for text in self._item_texts)
+        if asks_item or _ASKS_AN_ITEM.search(normalized):
+            return named or True
+        about_one = named is not None or _QUESTIONNAIRE_WORD.search(normalized)
+        if about_one and _PROPOSES.search(normalized):
+            return named or True
+        return False
 
     def _reply_stream(self, text: str, *, offer_turn: bool) -> AsyncIterator[str]:
         settings = self._settings
@@ -318,11 +473,17 @@ class Orchestrator:
         # it turns out to be the whole reply.
         used = {normalize(opening) for opening in self._openings}
         repeated: str | None = None
+        took_over: Instrument | bool | None = None
+        self._took_over = None
         try:
             limit = 2 if offer_turn else settings.reply_max_sentences
             async for sentence in limit_sentences(stream, limit):
                 if offer_turn and is_question(sentence):
                     continue
+                if runs := self._runs_questionnaire(sentence):
+                    log.info("Dropped a questionnaire the chat model started on its own")
+                    took_over = runs
+                    break
                 if (
                     entry is None
                     and repeated is None
@@ -339,10 +500,15 @@ class Orchestrator:
                 yield Speak(self._region.speakable(sentence))
         except LLMError as exc:
             log.warning("Chat reply failed: %s", exc)
+        # Only a plain chat turn can follow up with the real offer. In safety mode, and
+        # on a turn that already ends in an offer, the dropped part is simply left out.
+        follow_up = took_over is not None and not offer_turn and not self.safety_mode
+        if follow_up:
+            self._took_over = took_over
         if entry is None and repeated is not None:
             self.history.append({"role": "assistant", "content": repeated.strip()})
             yield Speak(repeated)
-        elif entry is None and not offer_turn:
+        elif entry is None and not offer_turn and not follow_up:
             yield self._script(scripts.LLM_FAILED)
 
     # --- Offer ---------------------------------------------------------------------
@@ -529,9 +695,10 @@ class Orchestrator:
             answer is YesNo.UNCLEAR and risk is Risk.POSSIBLE
         ):
             return self._main_crisis_script()
-        return self._back_to_chat(
-            scripts.CHECK_IN_NO if answer is YesNo.NO else scripts.CHECK_IN_UNCLEAR
-        )
+        if answer is YesNo.NO:
+            first = self._check_ins <= 1
+            return self._back_to_chat(scripts.CHECK_IN_NO if first else scripts.CHECK_IN_NO_AGAIN)
+        return self._back_to_chat(scripts.CHECK_IN_UNCLEAR)
 
     async def _after_safety_question(self, text: str, risk: Risk) -> AsyncIterator[Event]:
         """They were asked "are you safe right now?".
@@ -565,8 +732,9 @@ class Orchestrator:
     async def _check_in(self) -> AsyncIterator[Event]:
         self._crisis_step = CrisisStep.CHECK_IN
         self._last_check_in_turn = self._turn
+        self._check_ins += 1
         yield self._set_state(State.CRISIS)
-        yield self._script(scripts.CHECK_IN)
+        yield self._script(scripts.CHECK_IN if self._check_ins == 1 else scripts.CHECK_IN_AGAIN)
 
     async def _back_to_chat(self, line: str) -> AsyncIterator[Event]:
         self._last_check_in_turn = self._turn

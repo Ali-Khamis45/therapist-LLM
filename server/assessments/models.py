@@ -59,6 +59,11 @@ class Instrument(_Strict):
     measures: str
     summary: str  # facts the chat model may use when asked about the instrument
     themes: tuple[str, ...]
+    # When the person asks for "a questionnaire" without saying which, the topics are
+    # read out as a list, and these words in the reply pick this one.
+    topic: str
+    topic_words: tuple[str, ...] = Field(min_length=1)
+    menu_order: int  # position in that list
     offer: str  # spoken offer, ends with a yes/no question
     intro: str  # spoken before the first item
     stem: str = ""  # the instrument's lead-in question, verbatim; some have none

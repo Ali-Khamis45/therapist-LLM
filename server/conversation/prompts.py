@@ -204,8 +204,9 @@ Available questionnaires
 First fill "wants" with what the person is asking for or saying, in a few words.
 
 Then fill "request" with the id of the questionnaire, but only if they are asking to \
-take it, be tested, or be asked its questions right now. Choose "none" for everything \
-else, including when they:
+take it, be tested, or be asked its questions right now. Choose "any" when they ask to \
+do a questionnaire, a test or an assessment right now but do not say which one or what \
+it should be about. Choose "none" for everything else, including when they:
 - ask about a score or result, what a questionnaire measures, how it works or whether \
 it is accurate;
 - talk about an exam, a medical test or a form from their own life;

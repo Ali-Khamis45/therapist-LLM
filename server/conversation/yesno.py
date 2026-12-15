@@ -73,6 +73,10 @@ _SCHEMA = {
 def match_yes_no(text: str) -> YesNo | None:
     """Exact match on common short replies. None means the model has to decide."""
     normalized = normalize(text)
+    # "No, no, no" and "sure, sure" are one answer said more than once.
+    words = normalized.split()
+    if len(set(words)) == 1:
+        normalized = words[0]
     if normalized in _YES:
         return YesNo.YES
     if normalized in _NO:
