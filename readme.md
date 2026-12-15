@@ -5,9 +5,9 @@ models. You talk to it out loud, hands-free, and it answers with a natural
 voice. When it notices a theme such as low mood or anxiety, it can offer a
 validated screening questionnaire, conduct it by voice, and explain the score.
 
-**Status:** early development. The text-only core works and is tested: conversation
-state machine, PHQ-9 and GAD-7 with scoring, and the crisis protocol. Voice and the web
-client are not built yet.
+**Status:** early development. The text-only core works against a real local model
+(gemma3:4b): conversation state machine, PHQ-9 and GAD-7 with scoring, and the crisis
+protocol. Voice and the web client are not built yet.
 
 ## Important
 
@@ -43,7 +43,7 @@ The design rule is that the code is in charge and the LLM only talks:
 |---|---|
 | Speech to text | faster-whisper |
 | Turn detection | Silero VAD + smart turn |
-| LLM | 4B-class open model through Ollama |
+| LLM | gemma3:4b through Ollama (see model choice below) |
 | Text to speech | Kokoro |
 | Pipeline | Pipecat |
 | Server | FastAPI, Python 3.12, uv |
@@ -70,6 +70,37 @@ Settings are environment variables with the prefix `COMPANION_`, for example
 `COMPANION_LLM_MODEL=qwen3:4b` or `COMPANION_LLM_BASE_URL=http://my-server:8000/v1`.
 The full list is in [server/config.py](server/config.py).
 
+## Measuring it
+
+Unit tests use a stand-in model and check the logic. The evals run the real local model
+against labelled examples, because small models fail in ways a stand-in cannot show.
+
+```sh
+uv run python -m evals.crisis      # crisis detector: misses and false alarms
+uv run python -m evals.answers     # spoken questionnaire answers: wrong picks and re-asks
+uv run python -m evals.benchmark   # speed and GPU memory
+```
+
+Re-run the first two after any change to a prompt, a phrase rule or the model. A miss in
+`evals.crisis` or a wrong answer in `evals.answers` makes the run exit non-zero.
+
+### Model choice
+
+Measured on an RTX 3060 Laptop GPU (6 GB), December 2026:
+
+| Model | First token | Speed | Crisis: misses / false alarms (92 cases) | Answers: wrong / re-asks (48 cases) |
+|---|---|---|---|---|
+| **gemma3:4b** | 0.14 s | 81 tok/s | **0 / 1** | **0 / 2** |
+| llama3.2:3b | 0.02 s | 105 tok/s | 7 / 1 | 1 / 5 |
+| qwen3:4b | not usable | | | |
+
+gemma3:4b is the default. llama3.2:3b is faster but missed seven indirect hints such as
+"I feel like such a burden on everyone". qwen3:4b always reasons before it answers and
+that cannot be switched off in this build, so it is too slow to start speaking.
+
+The comparison favours gemma3:4b somewhat, because the prompts were tuned while testing
+on it. The example sets are small and were labelled by the developers, not by clinicians.
+
 ## Code map
 
 | Path | What it holds |
@@ -81,6 +112,7 @@ The full list is in [server/config.py](server/config.py).
 | [server/assessments/scoring.py](server/assessments/scoring.py) | Scoring in plain code |
 | [server/safety/crisis.py](server/safety/crisis.py) | Crisis detection: phrase rules plus a model check |
 | [server/safety/scripts.py](server/safety/scripts.py) | Every fixed line the companion says, including crisis responses |
+| [evals/](evals/) | Labelled examples and runners that test the real model |
 
 Before any public use, the crisis wording in `scripts.py`, the phrase rules in
 `crisis.py` and the result explanations in the catalog need review by a licensed
@@ -89,7 +121,7 @@ clinician, and the instrument wording needs checking against the official forms.
 ## Roadmap
 
 1. Text-only core: orchestrator, assessment engine, scoring, safety layer (done)
-2. Model benchmark on a 6 GB GPU
+2. Model benchmark on a 6 GB GPU (done)
 3. Hands-free voice loop in the browser
 4. Assessments by voice with on-screen cards
 5. Safety evaluation suite
