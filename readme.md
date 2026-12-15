@@ -101,7 +101,6 @@ The conversation moves between five states:
 
 ```mermaid
 stateDiagram-v2
-    direction LR
     [*] --> Chat
     Chat --> Offer: a theme has come up twice
     Offer --> Chat: "no thanks"
