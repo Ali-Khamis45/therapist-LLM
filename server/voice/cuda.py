@@ -1,9 +1,12 @@
 """Make the pip-installed CUDA libraries visible to faster-whisper.
 
 faster-whisper (ctranslate2) needs cuBLAS 12 and cuDNN 9 and looks them up by name when
-the model loads. The `nvidia-*-cu12` wheels put them inside site-packages, which the
-dynamic loader does not search. Loading them here first, before the model is created,
-means the later lookup finds them already in the process, with no LD_LIBRARY_PATH setup.
+the model loads. The `nvidia-*` wheels put them inside site-packages, which the dynamic
+loader does not search. Loading them here first, before the model is created, means the
+later lookup finds them already in the process, with no LD_LIBRARY_PATH setup.
+
+cuBLAS 12 comes from `nvidia-cublas-cu12`. cuDNN 9 comes with `onnxruntime-gpu`, which
+the voice uses; one copy serves both.
 """
 
 from __future__ import annotations

@@ -4,7 +4,8 @@
                -> Kokoro (text to speech) -> speaker
 
 Voice activity detection and the end-of-turn model run on the CPU; Whisper shares the
-GPU with the LLM.
+GPU with the LLM. The Whisper and Kokoro models are shared by all connections (see
+models.py); everything else here is built fresh for each one.
 """
 
 from __future__ import annotations
@@ -23,35 +24,16 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.kokoro.tts import KokoroTTSService
 from pipecat.services.whisper.stt import WhisperSTTService
-from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
 
 from server.assessments.models import Catalog
 from server.config import Settings
 from server.conversation.orchestrator import Orchestrator
 from server.llm import LLM
-from server.voice.cuda import preload_cuda_libraries
+from server.voice.models import build_stt, build_tts
 from server.voice.processor import ConversationProcessor, StartConversationFrame
 
 log = logging.getLogger(__name__)
-
-
-def build_stt(settings: Settings) -> WhisperSTTService:
-    device = settings.stt_device
-    if device != "cpu" and not preload_cuda_libraries():
-        log.warning("Falling back to CPU for speech recognition")
-        device = "cpu"
-    return WhisperSTTService(
-        device=device,
-        compute_type=settings.stt_compute_type if device != "cpu" else "int8",
-        settings=WhisperSTTService.Settings(model=settings.stt_model, language=Language.EN),
-    )
-
-
-def build_tts(settings: Settings) -> KokoroTTSService:
-    return KokoroTTSService(
-        settings=KokoroTTSService.Settings(voice=settings.tts_voice, speed=settings.tts_speed)
-    )
 
 
 @dataclass

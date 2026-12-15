@@ -5,8 +5,12 @@ description = "Voice-based wellbeing support companion on locally hosted open mo
 readme = "readme.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    # faster-whisper (CTranslate2) is built for CUDA 12 and needs its cuBLAS.
     "nvidia-cublas-cu12>=12.9.3.13",
-    "nvidia-cudnn-cu12>=9,<10",
+    # The GPU build of ONNX Runtime, so the voice (Kokoro) runs on the graphics card:
+    # about ten times faster than on the CPU. Its extras bring CUDA 13 and cuDNN 9;
+    # Whisper uses that same cuDNN.
+    "onnxruntime-gpu[cuda,cudnn]==1.32.0",
     "openai>=1.50",
     "pipecat-ai[kokoro,runner,webrtc,whisper]==1.18.0",
     "pydantic>=2.7",
@@ -19,6 +23,12 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
 ]
+
+[tool.uv]
+# kokoro-onnx and Pipecat ask for the CPU build of ONNX Runtime. The GPU build provides
+# the same `onnxruntime` module, and with both installed each overwrites the other's
+# files. Keep only the GPU build; it falls back to the CPU when there is no GPU.
+exclude-dependencies = ["onnxruntime"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

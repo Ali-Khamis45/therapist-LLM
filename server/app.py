@@ -33,6 +33,7 @@ from server.assessments.models import load_catalog
 from server.config import Settings
 from server.llm import OpenAICompatLLM
 from server.safety.resources import resources_payload
+from server.voice.models import load_speech_models
 from server.voice.pipeline import build_worker, start_conversation
 
 log = logging.getLogger(__name__)
@@ -73,6 +74,8 @@ handler = SmallWebRTCRequestHandler(
 async def lifespan(app: FastAPI):
     if problem := await llm.check():
         log.error("%s", problem)
+    # Load Whisper and Kokoro once, before anyone connects. The first run downloads them.
+    await asyncio.to_thread(load_speech_models, settings)
     yield
     await handler.close()
 

@@ -28,10 +28,13 @@ class Settings:
     reply_max_tokens: int = 200
     reply_max_sentences: int = 4  # spoken replies stay short
 
-    # Speech. Whisper shares the GPU with the LLM; Kokoro runs on the CPU.
+    # Speech. Whisper shares the GPU with the LLM.
     stt_model: str = "small.en"
     stt_device: str = "cuda"
     stt_compute_type: str = "int8_float16"
+    # Where the voice (Kokoro) runs: "cpu", "cuda", or "auto" for the GPU when the
+    # GPU build of onnxruntime is installed.
+    tts_device: str = "auto"
     tts_voice: str = "af_heart"
     tts_speed: float = 1.0
 

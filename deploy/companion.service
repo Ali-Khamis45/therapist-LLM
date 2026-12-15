@@ -1,0 +1,18 @@
+[Unit]
+Description=Wellbeing companion (voice server)
+After=network-online.target ollama.service
+Wants=network-online.target ollama.service
+
+[Service]
+User=companion
+Environment=HOME=/home/companion
+WorkingDirectory=@APP_DIR@
+EnvironmentFile=/etc/companion.env
+ExecStart=/usr/local/bin/uv run --frozen python -m server.app
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

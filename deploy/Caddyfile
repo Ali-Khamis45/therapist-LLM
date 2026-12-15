@@ -1,0 +1,17 @@
+# HTTPS in front of the companion, for when someone other than you needs to reach it.
+# Replace the name on the first line with your own domain, or with the server's address
+# written with dashes plus .sslip.io (203.0.113.7 becomes 203-0-113-7.sslip.io).
+# Caddy gets the certificate by itself. Ports 80 and 443 must be open.
+
+203-0-113-7.sslip.io {
+	encode gzip
+
+	# While testing, keep strangers out. Make a password hash with
+	#   caddy hash-password
+	# and put it in place of REPLACE_WITH_HASH.
+	basic_auth {
+		tester REPLACE_WITH_HASH
+	}
+
+	reverse_proxy localhost:7860
+}

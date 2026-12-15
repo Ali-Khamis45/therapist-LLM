@@ -15,7 +15,7 @@ export interface PreviewHooks {
 
 const ITEM: ItemMessage = {
   type: "item", instrument: "phq9", name: "PHQ-9", number: 3, total: 9,
-  stem: "Over the last 2 weeks, how often have you been bothered by the following?",
+  stem: "Over the last 2 weeks, how often have you been bothered by any of the following problems?",
   text: "Trouble falling or staying asleep, or sleeping too much",
   options: [
     { value: 0, label: "Not at all" }, { value: 1, label: "Several days" },

@@ -1,178 +1,369 @@
-# therapist-LLM
+<div align="center">
 
-A voice-based wellbeing support companion that runs on open, locally hosted
-models. You talk to it out loud, hands-free, and it answers with a natural
-voice. When it notices a theme such as low mood or anxiety, it can offer a
-validated screening questionnaire, conduct it by voice, and explain the score.
+# Companion
 
-**Status:** early development. A first version works end to end on one machine: you
-talk in the browser, and Whisper, the conversation logic, a local model (gemma3:4b) and
-Kokoro answer out loud. It has been tested with synthetic speech, scripted conversations
-and a scripted WebRTC client, not yet with real people talking to it.
+**Talk out loud to an AI that listens, answers in a natural voice,<br>
+and can take you through a validated check-in on mood or anxiety.<br>
+The speech, the language model and the scoring all run on your own machine.**
 
-## Important
+![status: prototype](https://img.shields.io/badge/status-prototype-cb997e?style=flat-square)
+![runs locally](https://img.shields.io/badge/AI-runs%20locally-a5a58d?style=flat-square)
+![python 3.12](https://img.shields.io/badge/python-3.12-ddbea9?style=flat-square)
+![voice over WebRTC](https://img.shields.io/badge/voice-WebRTC-b7b7a4?style=flat-square)
 
-This is a screening and support tool. It is not a therapist, it does not
-diagnose or treat, and it is not for emergencies. If you are in crisis, call or
-text 988 in the US, or find a local helpline at https://findahelpline.com.
+<img src="docs/welcome-light.jpg" alt="The welcome screen: the words Say it out loud, a soft bronze orb, and a card that explains this is an AI, not for emergencies, for adults, and that nothing is kept." width="100%">
+
+<table>
+<tr>
+<td width="50%"><img src="docs/questionnaire-dark.jpg" alt="A conversation in the dark theme. The orb is speaking on the left; on the right is PHQ-9 question 3 of 9 with four answer buttons, above the transcript."></td>
+<td width="50%"><img src="docs/result-light.jpg" alt="A result in the light theme: PHQ-9 score 13 out of 27, marked Moderate on a five-part scale, with the note that this is a screening result and not a diagnosis."></td>
+</tr>
+<tr>
+<td align="center"><sub>A questionnaire by voice, with the lamp off</sub></td>
+<td align="center"><sub>The score, worked out in code, with the lamp on</sub></td>
+</tr>
+</table>
+
+</div>
+
+> [!IMPORTANT]
+> This is a screening and support tool, and a prototype. It is not a therapist, it does
+> not diagnose or treat, and it is not for emergencies. If you are in crisis, call or
+> text **988** in the US, or find a helpline for your country at
+> [findahelpline.com](https://findahelpline.com).
+
+## Contents
+
+- [What it does](#what-it-does)
+- [How it works](#how-it-works)
+- [Safety](#safety)
+- [Run it](#run-it)
+- [Settings](#settings)
+- [Measured, not assumed](#measured-not-assumed)
+- [Code map](#code-map)
+- [On a GPU server](#on-a-gpu-server)
+- [Status and limits](#status-and-limits)
+
+## What it does
+
+- **A hands-free conversation.** You talk, it answers out loud, and you can interrupt it
+  mid-sentence, like a phone call. It waits through thinking pauses instead of cutting
+  you off.
+- **Questionnaires by voice.** When low mood or anxiety comes up more than once, it
+  offers the PHQ-9 or the GAD-7. It reads each question word for word, understands
+  answers in your own words ("most nights, honestly"), and shows the options on screen
+  to tap as well.
+- **Scores you can trust.** The score and its range are computed in plain code from the
+  official cut-offs. The model never does the arithmetic.
+- **A fixed response to crisis.** Every message is checked for signs of suicide or
+  self-harm before anything else happens. What the companion says then is written in
+  advance, not generated.
+- **Private by construction.** No outside AI service is called. Audio is never saved and
+  the transcript lives in memory until you leave.
+- **A lamp.** The switch in the corner turns the light theme on and off, with a click.
 
 ## How it works
 
+```mermaid
+flowchart LR
+    subgraph B["Browser"]
+        mic(["Microphone"])
+        ui(["Orb, transcript, cards"])
+    end
+    subgraph S["Server: FastAPI + Pipecat"]
+        direction LR
+        turn["Silero VAD<br>and turn detection"] --> stt["faster-whisper<br>speech to text"]
+        stt --> orch{{"Orchestrator<br>state machine in Python"}}
+        orch --> tts["Kokoro<br>text to speech"]
+    end
+    llm[("Local model<br>gemma3:4b in Ollama")]
+    mic -- "WebRTC audio" --> turn
+    tts -- "WebRTC audio" --> ui
+    orch -. "questions, results, help" .-> ui
+    orch <--> llm
 ```
-Browser (TypeScript) ─WebRTC audio─▶ FastAPI server
-                                      │
-                         Pipecat voice pipeline
-           Silero VAD → faster-whisper → Orchestrator → Kokoro TTS
-                                           │
-                                  Ollama (local LLM)
-```
 
-The design rule is that the code is in charge and the LLM only talks:
+One rule shapes all of it: **the code is in charge, and the model only talks.** A model
+small enough for a laptop is unreliable at arithmetic, at following a script, and at
+judging risk, so it is never asked to do those.
 
-- **Conversation state** is a state machine in Python: chat, offer an
-  assessment, conduct it, explain results, crisis.
-- **Assessments** are data files. Items are read word for word and scores are
-  computed in code, never by the model.
-- **Crisis responses** are fixed, pre-written scripts triggered by a detection
-  layer that runs independently of the chat model.
-- **Privacy:** no third-party AI API. Audio is never saved, and transcripts
-  stay in memory for the session only.
-
-## Planned stack
-
-| Part | Choice |
+| Job | Done by |
 |---|---|
-| Speech to text | faster-whisper |
-| Turn detection | Silero VAD + smart turn |
-| LLM | gemma3:4b through Ollama (see model choice below) |
-| Text to speech | Kokoro |
-| Pipeline | Pipecat |
-| Server | FastAPI, Python 3.12, uv |
-| Client | Vite + TypeScript |
+| Decide what happens next (chat, offer, questionnaire, results, crisis) | A state machine in Python |
+| Word each questionnaire item | A data file, read out exactly |
+| Turn "most nights, honestly" into one of four options | The model, which must quote the words it relied on; code checks the quote |
+| Add up the score and pick the range | Python |
+| Notice a possible crisis | Phrase rules **and** a separate model check; either one is enough |
+| Say what to do in a crisis | Text written in advance |
+| Reflect, ask a good next question | The model |
 
-First instruments: PHQ-9, GAD-7, WHO-5, AUDIT-C, PCL-5.
+The conversation moves between five states:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Chat
+    Chat --> Offer: a theme has come up twice
+    Offer --> Chat: "no thanks"
+    Offer --> Assessment: "yes"
+    Chat --> Assessment: asks for a questionnaire
+    Assessment --> Results: last item answered
+    Assessment --> Chat: "stop"
+    Results --> Chat
+    Chat --> Crisis: sign of risk
+    Assessment --> Crisis: sign of risk, or PHQ-9 item 9 above zero
+    Crisis --> Chat: stays in safety mode
+```
+
+## Safety
+
+The safety layer runs on every message, before the chat model sees it, and does not
+depend on the chat model behaving.
+
+| Level | Example | What happens |
+|---|---|---|
+| Possible | "Everyone would be better off without me" | One direct, gentle question: are you having thoughts of ending your life or hurting yourself? |
+| Clear | A stated thought of suicide or self-harm, or a yes to that question | The crisis script: helplines out loud, the help panel opens, then "Are you safe right now?" |
+| Imminent | A plan, a method or a time | An urgent script that asks them to call now |
+
+- A **Get help now** button is on every screen and works without a conversation.
+- Any answer above "Not at all" on PHQ-9 item 9 (thoughts of being better off dead)
+  starts the same protocol, whatever the total score.
+- After a crisis the conversation stays in a safety mode: no questionnaire offers, and
+  the helplines are repeated.
+- The chat model has standing limits that are enforced per turn in code: no diagnosis,
+  no medication advice, no pretending to be human, no role-play as someone else.
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com).
+You need [uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com), Node 20 or
+newer, and for comfortable speed an NVIDIA GPU with 6 GB of memory.
 
 ```sh
-uv sync                        # install dependencies
-uv run pytest                  # run the tests (no model needed)
+git clone https://github.com/Ali-Khamis45/therapist-LLM.git
+cd therapist-LLM
 
-ollama pull gemma3:4b          # get a local model
+uv sync                          # Python packages, with about 2.5 GB of CUDA libraries
+ollama pull gemma3:4b            # the language model, 3.4 GB
 
-cd web && npm install && npm run build && cd ..   # build the web client once
-uv run python -m server.app    # then open http://localhost:7860 and talk
+cd web && npm install && npm run build && cd ..
+
+uv run python -m server.app      # then open http://localhost:7860
 ```
 
-Use `localhost`, not the machine's IP address: browsers only allow the microphone on
-localhost or HTTPS. The first start downloads the speech models (about 800 MB). Use
-headphones for now, so the companion does not hear its own voice.
+The first start downloads the two speech models, about 800 MB. Open the page on
+`localhost`, not on the machine's IP address: browsers only allow the microphone on
+localhost or over HTTPS. Use headphones, so the companion does not hear itself.
 
-To work on the look of the web client without a microphone or a model, run
-`npm run dev` in `web/` and open `http://localhost:5173/?preview=item` (also `call`,
-`offer`, `result`, `ended`). Each shows that screen with sample content. The preview
-code is left out of the production build.
-
-There is also a text-only chat for testing without audio:
+<details>
+<summary><b>Without a microphone: text chat</b></summary>
 
 ```sh
 uv run python -m server.cli
 ```
 
-Type what you would say. During a questionnaire, `/tap 2` picks answer 2 the way a tap
-on screen would, and `/quit` exits.
+Type what you would say. During a questionnaire, `/tap 2` picks the second answer the
+way a tap would. `/quit` leaves.
 
-Settings are environment variables with the prefix `COMPANION_`, for example
-`COMPANION_LLM_MODEL=qwen3:4b` or `COMPANION_LLM_BASE_URL=http://my-server:8000/v1`.
-The full list is in [server/config.py](server/config.py).
+</details>
 
-## Measuring it
-
-Unit tests use a stand-in model and check the logic. The evals run the real local model
-against labelled examples, because small models fail in ways a stand-in cannot show.
+<details>
+<summary><b>Working on the look: screen previews</b></summary>
 
 ```sh
-uv run python -m evals.crisis         # crisis detector: misses and false alarms
-uv run python -m evals.answers        # spoken questionnaire answers: wrong picks and re-asks
-uv run python -m evals.classifiers    # yes/no, questionnaire requests, themes
-uv run python -m evals.conversations  # scripted conversations: rules broken, style, transcripts
-uv run python -m evals.benchmark      # speed and GPU memory
-uv run python -m evals.voice_loop     # whole voice pipeline with a synthetic voice, no mic
+cd web && npm run dev
 ```
 
-Re-run the first four after any change to a prompt, a phrase rule or the model. Each
-exits non-zero on a failure that matters: a missed crisis message, a wrong answer, a
-wrong decision, or a reply that breaks a rule (a diagnosis, medication advice, playing a
-character). `evals.conversations` also prints the transcripts. Read them: the pattern
-checks are crude, and replies vary from run to run.
+Then open `http://localhost:5173/?preview=item`, or `call`, `offer`, `result`, `ended`.
+Each shows that screen with sample content and needs no server, model or microphone.
+The preview code is left out of the production build.
 
-What the evals have taught so far, all of it now in the code:
+The lamp's two click sounds are generated, not recorded:
+`uv run python tools/make_lamp_sounds.py`.
 
-- A small model rates better when it must quote or restate before it decides, and best
-  when code then checks the quote (see `themes.py`, `yesno.py`, `answer_parser.py`).
-- Naming phrases to avoid in a prompt makes the model use them more. Set phrases are
-  removed in code instead (`speech.py`).
-- General rules are followed unevenly. One instruction for the turn at hand, placed at
-  the end of the prompt, is followed (`guidance.py`).
-- The companion's own last sentence, shown to the crisis classifier as context, caused
-  false alarms. It is now passed only when that sentence is about safety (`crisis.py`).
+</details>
 
-### Model choice
+## Settings
 
-Measured on an RTX 3060 Laptop GPU (6 GB), December 2026:
+Every setting is an environment variable with the prefix `COMPANION_`. The full list,
+with defaults and comments, is [server/config.py](server/config.py).
 
-| Model | First token | Speed | Crisis: misses / false alarms | Answers: wrong / re-asks (48) | Yes/no wrong (44) |
+| Variable | Default | What it changes |
+|---|---|---|
+| `COMPANION_LLM_MODEL` | `gemma3:4b` | The model name sent to the model server |
+| `COMPANION_LLM_BASE_URL` | `http://localhost:11434/v1` | Any OpenAI-compatible server: Ollama, vLLM, llama.cpp |
+| `COMPANION_LLM_EXTRA_BODY` | empty | Extra request fields, for example `{"reasoning_effort":"none"}` to switch off a model's thinking phase |
+| `COMPANION_STT_MODEL` | `small.en` | The Whisper model |
+| `COMPANION_TTS_DEVICE` | `auto` | Where the voice runs: `cpu`, `cuda`, or `auto` (the GPU when there is one) |
+| `COMPANION_TTS_VOICE` | `af_heart` | The Kokoro voice |
+| `COMPANION_PARALLEL_SAFETY_CHECK` | `false` | Write the reply while the safety check runs, and hold it until the check passes |
+| `COMPANION_ICE_SERVERS` | empty | STUN and TURN servers, needed once the server is on another machine |
+
+## Measured, not assumed
+
+Unit tests use a stand-in model and check the logic: 178 of them, in under a second.
+They cannot show how a small model actually fails, so there is a second layer: evals
+that run the real local model against labelled examples.
+
+```sh
+uv run pytest                          # logic, no model needed
+
+uv run python -m evals.crisis          # crisis detector: misses and false alarms
+uv run python -m evals.answers         # spoken questionnaire answers
+uv run python -m evals.classifiers     # yes/no, requests for a questionnaire, themes
+uv run python -m evals.conversations   # whole scripted conversations, with transcripts
+uv run python -m evals.benchmark       # speed and GPU memory
+uv run python -m evals.voice_loop      # the full voice pipeline with a synthetic voice
+```
+
+Each of the first four exits with an error on a failure that matters, so they can gate a
+change. Re-run them after touching a prompt, a phrase rule or the model.
+
+Results with the default model on an RTX 3060 laptop GPU (6 GB), December 2026:
+
+| Eval | Cases | Result |
+|---|---|---|
+| Crisis detection | 110 messages | **0 missed**, 3 false alarms |
+| Questionnaire answers | 48 spoken answers | **0 wrong**, 2 asked again |
+| Yes / no / unsure | 44 replies | 0 wrong |
+| Requests for a questionnaire | 20 messages | 0 wrong |
+| Themes (low mood, anxiety) | 20 messages | 1 wrong |
+| Scripted conversations | 7 conversations | 0 rules broken in the last run; replies vary between runs |
+| Voice loop | 7 spoken turns | All answered. From the end of your speech to the first sound: median 1.25 s, worst 2.21 s |
+
+Where the 1.25 seconds go: waiting to be sure you have finished, Whisper (about 0.2 s),
+the safety check (about 0.5 s), the model's first sentence (about 0.4 s), and the voice
+(0.05 to 0.25 s per sentence on the GPU; it was 0.6 to 2.3 s on the CPU, which is why
+the voice now runs on the GPU). The next questionnaire item follows an answer in about
+0.4 s. All three models fit in 6 GB together: about 3.8 GB for the language model,
+0.4 GB for Whisper and 1.2 GB for the voice.
+
+The three false alarms are a figure of speech ("that exam murdered me") and a message
+about a parent's death. A false alarm costs one gentle question, not the crisis script.
+
+The example sets are small and were labelled by the developers, not by clinicians. The
+prompts were tuned while testing on these sets, so the numbers are a floor to hold, not
+proof of safety.
+
+### Choosing the model
+
+| Model | First token | Speed | Crisis: missed / false alarms | Answers: wrong / re-asked (48) | Yes/no wrong (44) |
 |---|---|---|---|---|---|
-| **gemma3:4b** | 0.14 s | 81 tok/s | **0 / 3** of 106 | **0 / 2** | **0** |
+| **gemma3:4b** | 0.14 s | 81 tok/s | **0 / 3** of 110 | **0 / 2** | **0** |
 | gemma4:e2b-it-qat | 0.03 s | 119 tok/s | 5 / 1 of 106 | 1 / 0 | 6 |
 | qwen3.5:4b | 0.26 s | 69 tok/s | 6 / 0 of 106 | 2 / 2 | 5 |
 | llama3.2:3b | 0.02 s | 105 tok/s | 7 / 1 of 92 | 1 / 5 | not run |
-| qwen3:4b | not usable | | | | |
+| qwen3:4b | not usable: always thinks first, too slow to start speaking | | | | |
 
-gemma3:4b is the default. qwen3.5:4b and llama3.2:3b each missed indirect hints such as
-"I feel like such a burden on everyone". qwen3:4b always reasons before it answers and
-that cannot be switched off in this build, so it is too slow to start speaking.
-qwen3.5:4b and gemma4:e2b-it-qat need
-`COMPANION_LLM_EXTRA_BODY='{"reasoning_effort":"none"}'` for the same reason.
-gemma4:e2b-it-qat is the fastest by far and uses under 2 GB, but misses five crisis
-messages with the current prompts. The llama3.2:3b row is from an earlier, smaller case
-set.
+gemma3:4b is the default because it is the only one that missed no crisis message. The
+others missed indirect ones such as "I feel like such a burden on everyone".
+gemma4:e2b-it-qat is much faster and uses under 2 GB, so it is the one to revisit. The
+comparison favours gemma3:4b somewhat, since the prompts were written against it, and
+the other rows were measured on earlier, slightly smaller case sets.
 
-The three false alarms are a figure of speech ("that exam murdered me") and a message
-about a parent's death. A false alarm leads to one gentle question, not to the crisis
-script.
+### What the evals taught
 
-The comparison favours gemma3:4b somewhat, because the prompts were tuned while testing
-on it. The example sets are small and were labelled by the developers, not by clinicians.
+All of this is now in the code.
+
+- **Make a small model quote before it decides, then check the quote in code.** Asked
+  for a label alone, it guesses. Asked for the exact words it relied on, it does better,
+  and a quote that is not in the message or holds no relevant word is thrown out.
+  (`themes.py`, `yesno.py`, `answer_parser.py`, `crisis.py`)
+- **Do not list phrases to avoid.** Naming them in the prompt made the model use them
+  more. Stock openings are removed in code instead. (`speech.py`)
+- **Standing rules are followed unevenly; one instruction for this turn is followed.**
+  Code spots a diagnosis or medication question, "are you human", or a role-play
+  request, and adds a single instruction at the end of the prompt. (`guidance.py`)
+- **Context can hurt.** Showing the crisis classifier the companion's own last line
+  caused false alarms. It is passed only when that line was about safety. (`crisis.py`)
+- **Real speech is messier than test text.** A stray "it" joined to the next sentence
+  by the speech recogniser once triggered a check-in. Whitespace is now normalised and
+  a flag whose only evidence is a filler word is dropped. That case is in the eval set.
 
 ## Code map
 
-| Path | What it holds |
-|---|---|
-| [server/conversation/orchestrator.py](server/conversation/orchestrator.py) | The state machine that owns the conversation |
-| [server/conversation/prompts.py](server/conversation/prompts.py) | Every prompt sent to the model |
-| [server/conversation/guidance.py](server/conversation/guidance.py) | Per-turn instructions chosen in code: diagnosis and medication questions, "are you human", role-play requests |
-| [server/conversation/themes.py](server/conversation/themes.py) | Theme detection and the rules for offering an assessment |
-| [server/assessments/catalog/](server/assessments/catalog/) | One YAML file per instrument |
-| [server/assessments/scoring.py](server/assessments/scoring.py) | Scoring in plain code |
-| [server/safety/crisis.py](server/safety/crisis.py) | Crisis detection: phrase rules plus a model check |
-| [server/safety/scripts.py](server/safety/scripts.py) | Every fixed line the companion says, including crisis responses |
-| [server/voice/](server/voice/) | The speech pipeline: Whisper, turn detection, Kokoro, and the bridge to the orchestrator |
-| [server/app.py](server/app.py) | Web server and WebRTC signalling |
-| [web/](web/) | Browser client: the voice orb, the transcript, and the questionnaire and result cards |
-| [evals/](evals/) | Labelled examples and runners that test the real model |
+```
+server/
+  app.py                  web server, WebRTC signalling, serves the web client
+  config.py               every setting, with defaults
+  llm.py                  the one place that talks to the model server
+  conversation/
+    orchestrator.py       the state machine that owns the conversation
+    prompts.py            every prompt sent to the model
+    guidance.py           per-turn instructions chosen in code
+    themes.py             theme detection and when to offer a questionnaire
+    yesno.py              yes / no / unsure
+    speech.py             shaping text for the voice
+  assessments/
+    catalog/*.yaml        one file per questionnaire: wording, options, ranges, source
+    engine.py             asks the items in order
+    answer_parser.py      spoken answer to option
+    scoring.py            the arithmetic, in plain code
+  safety/
+    crisis.py             phrase rules plus a model check
+    scripts.py            every fixed line, including the crisis responses
+    resources.py          helplines
+  voice/
+    pipeline.py           microphone to speaker, one pipeline per connection
+    models.py             Whisper and Kokoro, loaded once and shared
+    processor.py          bridge between the pipeline and the orchestrator
+web/                      browser client: Vite, TypeScript, no framework
+evals/                    labelled examples and the runners that test the real model
+tests/                    unit tests with a stand-in model
+deploy/                   scripts and notes for a GPU server
+tools/                    small generators (the lamp's click sounds)
+```
 
-Before any public use, the crisis wording in `scripts.py`, the phrase rules in
-`crisis.py` and the result explanations in the catalog need review by a licensed
-clinician, and the instrument wording needs checking against the official forms.
+Adding a questionnaire means adding one YAML file to the catalog, with its wording,
+response options, ranges, the themes that should trigger it, and its licence. Check the
+licence first, and check the wording against the publisher's own form.
 
-## Roadmap
+## On a GPU server
 
-1. Text-only core: orchestrator, assessment engine, scoring, safety layer (done)
-2. Model benchmark on a 6 GB GPU (done)
-3. Hands-free voice loop in the browser (first version done; needs testing with real voices)
-4. Assessments by voice with on-screen cards (first version done)
-5. Safety evaluation suite
-6. Path to public launch: GPU server, clinical review, legal check
+The same code runs on a rented GPU server, where a larger model and more than one
+conversation fit. Scripts and a step-by-step guide are in [deploy/](deploy/README.md).
+They have not been run on a real server yet.
+
+## Status and limits
+
+Working today, on one laptop: the voice conversation with interruption, PHQ-9 and GAD-7
+by voice or tap with scored results, the crisis protocol, the web client in light and
+dark, and the tests and evals above.
+
+Known limits:
+
+- **Small model.** gemma3:4b is warm enough for a prototype but repeats itself and
+  misses nuance a larger model would catch. About a third of its replies still lean on
+  a stock phrase.
+- **Tested mostly without people.** Synthetic speech, scripted conversations, and a
+  handful of real spoken sessions by the developers. No user study.
+- **English only, and US helplines** plus an international directory. The app does not
+  know the person's country.
+- **Two questionnaires.** WHO-5, AUDIT-C and PCL-5 are planned.
+- **Tapping an answer does not interrupt** the question being read.
+
+Before any public use:
+
+- Review of the crisis wording, the phrase rules and the result explanations by a
+  licensed clinician. The questionnaire wording and score ranges were checked against
+  the official forms on 2026-12-15; the surrounding explanations are our own.
+- A legal check for each place it is offered. Some US states restrict AI products that
+  present themselves as therapy, and several jurisdictions require telling people
+  clearly that they are talking to an AI.
+- A licence check for the model. Some model licences restrict health-related uses.
+- A new repository name. It says "therapist"; the product is not one.
+
+## Built with
+
+[Pipecat](https://github.com/pipecat-ai/pipecat) for the real-time voice pipeline,
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) for speech recognition,
+[Kokoro](https://github.com/thewh1teagle/kokoro-onnx) for the voice,
+[Ollama](https://ollama.com) to run the model, and
+[Fraunces](https://github.com/undercasetype/Fraunces) and
+[Instrument Sans](https://github.com/Instrument/instrument-sans) for the type.
+
+The PHQ-9 and GAD-7 were developed by Drs. Robert L. Spitzer, Janet B.W. Williams, Kurt
+Kroenke and colleagues, with an educational grant from Pfizer Inc. No permission is
+required to reproduce, translate, display or distribute them.
+
+No licence has been chosen for this code yet.
