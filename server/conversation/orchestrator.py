@@ -24,6 +24,7 @@ from server.assessments.models import Catalog, Instrument
 from server.assessments.scoring import Result
 from server.config import Settings
 from server.conversation import prompts
+from server.conversation.speech import is_question, limit_sentences
 from server.conversation.themes import OfferPolicy, ThemeDetector
 from server.conversation.yesno import YesNo, classify_yes_no, match_yes_no
 from server.llm import LLM, LLMError, Message
@@ -50,7 +51,7 @@ class CrisisStep(StrEnum):
 @dataclass(frozen=True)
 class Speak:
     text: str
-    scripted: bool = False  # True for fixed text, False for a streamed model delta
+    scripted: bool = False  # True for fixed text, False for a sentence from the model
 
 
 @dataclass(frozen=True)
@@ -102,10 +103,18 @@ class Orchestrator:
         routine = self._is_routine_answer(text)
         self._remember("user", text)
 
-        assessment = await self._crisis.assess(text, previous, use_classifier=not routine)
+        in_assessment = self.state is State.ASSESSMENT
+        # Questionnaire wording as context makes the model over-read symptom answers.
+        assessment = await self._crisis.assess(
+            text, None if in_assessment else previous, use_classifier=not routine
+        )
         risk = assessment.risk
         if risk is not Risk.NONE:
             log.info("Crisis signal %s (rule=%r)", risk.name, assessment.rule_match)
+        if in_assessment and risk is Risk.POSSIBLE and assessment.rule_risk is Risk.NONE:
+            # Answers here describe symptoms. A vague model-only hint does not interrupt;
+            # phrase rules, clear statements and the instrument's own safety item still do.
+            risk = Risk.NONE
         if risk is Risk.POSSIBLE and self.state is not State.CRISIS and self._checked_in_recently():
             risk = Risk.NONE
 
@@ -160,22 +169,31 @@ class Orchestrator:
             self._policy.observe(await self._themes.detect(text))
 
     async def _reply(self, *, offer_turn: bool = False) -> AsyncIterator[Event]:
-        """Stream the model's reply for the current history."""
+        """Stream the model's reply, sentence by sentence, kept short for speech.
+
+        On an offer turn the scripted offer follows and ends with its own question, so
+        the reply is held to two sentences and any question in it is dropped.
+        """
+        settings = self._settings
+        stream = self._llm.stream(
+            self._messages(offer_turn=offer_turn),
+            max_tokens=settings.reply_max_tokens,
+            temperature=settings.llm_temperature,
+        )
         parts: list[str] = []
         try:
-            async for delta in self._llm.stream(
-                self._messages(offer_turn=offer_turn),
-                max_tokens=self._settings.reply_max_tokens,
-                temperature=self._settings.llm_temperature,
-            ):
-                parts.append(delta)
-                yield Speak(delta)
+            limit = 2 if offer_turn else settings.reply_max_sentences
+            async for sentence in limit_sentences(stream, limit):
+                if offer_turn and is_question(sentence):
+                    continue
+                parts.append(sentence)
+                yield Speak(sentence)
         except LLMError as exc:
             log.warning("Chat reply failed: %s", exc)
         reply = "".join(parts).strip()
         if reply:
             self._remember("assistant", reply)
-        else:
+        elif not offer_turn:
             yield self._script(scripts.LLM_FAILED)
 
     # --- Offer ---------------------------------------------------------------------
@@ -442,7 +460,7 @@ class Orchestrator:
         """System prompt plus recent history, with strictly alternating roles."""
         system = prompts.build_system_prompt(
             self._catalog.prompt_facts(),
-            notes=self._notes,
+            notes=self._notes if self.results else [prompts.NO_SCORE_NOTE, *self._notes],
             safety_mode=self.safety_mode,
             offer_turn=offer_turn,
         )

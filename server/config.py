@@ -15,7 +15,8 @@ class Settings:
     llm_api_key: str = "ollama"
     llm_model: str = "gemma3:4b"
     llm_temperature: float = 0.7
-    reply_max_tokens: int = 160
+    reply_max_tokens: int = 200
+    reply_max_sentences: int = 4  # spoken replies stay short
 
     # How many recent messages the chat model sees.
     history_max_messages: int = 24

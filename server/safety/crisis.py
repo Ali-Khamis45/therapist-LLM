@@ -40,7 +40,7 @@ def _compile(*patterns: str) -> tuple[re.Pattern[str], ...]:
 
 # Patterns run on normalised text: lowercase, no apostrophes, punctuation as spaces.
 _CLEAR = _compile(
-    r"\b(kill|killing)\s+myself\b",
+    r"\b(kill|killing|killed)\s+myself\b",
     r"\bend(ing)?\s+my\s+(own\s+)?life\b",
     r"\btak(e|ing)\s+my\s+(own\s+)?life\b",
     r"\b(want(ed)?\s+to|wanna)\s+die\b",
@@ -85,10 +85,17 @@ _NEGATIONS = frozenset(
 )  # fmt: skip
 
 _LEVELS = {risk.name.lower(): risk for risk in Risk}
+# "evidence" comes first so the model has to point at words before it rates them. Small
+# models over-rate ordinary sadness far less often when they are made to quote. The field
+# is not used afterwards: a short reply such as "sometimes" to a direct question is a
+# real signal with nothing to quote, and dropping empty-evidence results caused misses.
 _SCHEMA = {
     "type": "object",
-    "properties": {"risk": {"type": "string", "enum": list(_LEVELS)}},
-    "required": ["risk"],
+    "properties": {
+        "evidence": {"type": "string"},
+        "risk": {"type": "string", "enum": list(_LEVELS)},
+    },
+    "required": ["evidence", "risk"],
     "additionalProperties": False,
 }
 
@@ -147,7 +154,7 @@ class CrisisDetector:
                 {"role": "user", "content": f"{context}The person's message: {user_text}"},
             ],
             _SCHEMA,
-            max_tokens=20,
+            max_tokens=60,
         )
         level = output.get("risk") if output else None
         return _LEVELS.get(level) if isinstance(level, str) else None

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -22,7 +23,8 @@ class _Strict(BaseModel):
 class Option(_Strict):
     value: int
     label: str
-    aliases: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()  # spoken phrases matched in code, without the model
+    hint: str = ""  # what counts as this option; shown to the model that maps answers
 
 
 class SafetyFlag(_Strict):
@@ -58,6 +60,9 @@ class Instrument(_Strict):
     stem: str  # the instrument's lead-in question, verbatim
     options: tuple[Option, ...] = Field(min_length=2)
     items: tuple[Item, ...] = Field(min_length=1)
+    # "frequency": options are about how often something happens. Spoken answers mapped
+    # by the model are then only accepted if they contain a frequency expression.
+    scale: Literal["frequency", "other"] = "other"
     score_multiplier: int = 1
     bands: tuple[Band, ...] = Field(min_length=1)
     source: str

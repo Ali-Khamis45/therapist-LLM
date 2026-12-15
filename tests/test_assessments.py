@@ -161,13 +161,15 @@ def test_session_flags_the_safety_item_and_rejects_bad_values(catalog):
         ("Most days, honestly", 2),
         ("Yeah, nearly every day", 3),
         ("every day", 3),
+        ("No", 0),
+        ("Not really", 0),
     ],
 )
 def test_exact_answers_match_without_the_model(catalog, spoken, value):
     assert match_option(spoken, catalog.get("phq9").options).value == value
 
 
-@pytest.mark.parametrize("spoken", ["not nearly every day", "sometimes", "it depends", "no"])
+@pytest.mark.parametrize("spoken", ["not nearly every day", "sometimes", "it depends", "yes"])
 def test_ambiguous_answers_are_not_matched_in_code(catalog, spoken):
     assert match_option(spoken, catalog.get("phq9").options) is None
 
@@ -201,3 +203,45 @@ async def test_parse_answer_never_guesses(catalog, llm, model_choice, intent):
     parsed = await parse_answer(llm, instrument, instrument.items[0], "hard to say really")
     assert parsed.intent is intent
     assert parsed.value is None
+
+
+@pytest.mark.parametrize(
+    ("spoken", "model_choice", "value"),
+    [
+        # No frequency in the person's words: the model's pick is not trusted.
+        ("yes", "Nearly every day", None),
+        ("definitely", "Nearly every day", None),
+        ("a lot", "More than half the days", None),
+        ("ugh, that one's me", "Nearly every day", None),
+        # A plain negation only supports the lowest option.
+        ("not much", "More than half the days", None),
+        ("not really, my appetite is fine", "Not at all", 0),
+        # A frequency expression supports whatever the model picked.
+        ("about four or five days a week", "More than half the days", 2),
+        ("pretty much constantly", "Nearly every day", 3),
+        ("now and then", "Several days", 1),
+        ("I'd say 3 days", "Several days", 1),
+    ],
+)
+async def test_model_pick_needs_support_in_the_persons_words(
+    catalog, llm, spoken, model_choice, value
+):
+    instrument = catalog.get("phq9")
+    llm.answers["choice"] = model_choice
+    parsed = await parse_answer(llm, instrument, instrument.items[0], spoken)
+    assert parsed.value == value
+    assert parsed.intent is (Intent.UNCLEAR if value is None else Intent.ANSWER)
+
+
+async def test_unsure_answers_are_unclear_without_asking_the_model(catalog, llm):
+    instrument = catalog.get("phq9")
+    llm.answers["choice"] = "Not at all"
+    for spoken in ("I don't know", "Not sure.", "hard to say"):
+        assert (await parse_answer(llm, instrument, instrument.items[0], spoken)).intent is (
+            Intent.UNCLEAR
+        )
+    assert llm.calls("choice") == 0
+
+
+def test_shipped_instruments_use_the_frequency_guard(catalog):
+    assert {i.scale for i in catalog} == {"frequency"}

@@ -19,19 +19,30 @@ intro: >-
   can say stop at any time.
 stem: >-
   Over the last 2 weeks, how often have you been bothered by the following problems?
+scale: frequency
 options:
   - value: 0
     label: Not at all
-    aliases: [never, none of the days, not once]
+    aliases: [never, none of the days, not once, "no", nope, none, not really, no never]
+    hint: 0 days. It has not happened, or it has not been a problem.
   - value: 1
     label: Several days
     aliases: [a few days, some days, a couple of days, some of the days]
+    hint: >-
+      1 to 7 of the 14 days. Sometimes, occasionally, now and then, a few times, on
+      some days, less than half the time.
   - value: 2
     label: More than half the days
     aliases: [more than half, most days, over half the days, most of the days]
+    hint: >-
+      8 to 11 of the 14 days. Most days, more often than not, most of the week, but
+      not every day.
   - value: 3
     label: Nearly every day
     aliases: [almost every day, every day, pretty much every day, every single day]
+    hint: >-
+      12 to 14 of the 14 days. Every day or every night, daily, almost always,
+      constantly, all the time.
 items:
   - id: gad7_1
     text: Feeling nervous, anxious or on edge

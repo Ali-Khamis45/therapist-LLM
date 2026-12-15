@@ -6,6 +6,7 @@ a closed list and is told to answer "unclear" instead of guessing.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -44,6 +45,39 @@ _REPEAT = frozenset(
 )  # fmt: skip
 
 
+_UNSURE = frozenset(
+    {
+        "i dont know", "dont know", "not sure", "im not sure", "i am not sure", "hard to say",
+        "no idea", "i have no idea", "i cant tell", "it depends",
+    }
+)  # fmt: skip
+
+# Small models rarely admit an answer is unclear: asked "how often?", they will turn a
+# bare "yes" into "nearly every day". So for frequency scales the model's pick is only
+# accepted when the person's own words contain a frequency expression. A plain negation
+# ("not really") is accepted only for the lowest option. Everything else is asked again.
+_FREQUENCY_CUE = re.compile(
+    r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen"
+    r"|day|days|daily|everyday|night|nights|nightly|morning|mornings|evening|evenings"
+    r"|week|weeks|weekly|weekend|weekends|time|times|once|twice"
+    r"|always|never|often|sometimes|occasionally|rarely|seldom|hardly|constantly|nonstop"
+    r"|every|most|mostly|half|few|couple|several|usually|frequently|regularly|whenever"
+    r"|now and then|on and off)\b"
+)
+_NEGATION_CUE = re.compile(
+    r"\b(no|not|nope|none|nothing|dont|doesnt|didnt|havent|hasnt|isnt|wasnt)\b"
+)
+
+
+def _supported(text: str, option: Option, options: tuple[Option, ...]) -> bool:
+    """Do the person's words back up the option the model picked on a frequency scale?"""
+    normalized = normalize(text)
+    if _FREQUENCY_CUE.search(normalized):
+        return True
+    lowest = min(options, key=lambda candidate: candidate.value)
+    return option is lowest and bool(_NEGATION_CUE.search(normalized))
+
+
 def match_option(text: str, options: tuple[Option, ...]) -> Option | None:
     """Match only when the whole utterance (minus hedging words) is an option or alias."""
     spoken = strip_fillers(normalize(text))
@@ -64,16 +98,24 @@ async def parse_answer(llm: LLM, instrument: Instrument, item: Item, text: str) 
         return ParsedAnswer(Intent.STOP)
     if normalized in _REPEAT:
         return ParsedAnswer(Intent.REPEAT)
+    if normalized in _UNSURE:
+        return ParsedAnswer(Intent.UNCLEAR)
 
     by_label = {option.label: option for option in options}
+    # "said" comes first so the model restates the answer before it picks an option.
     schema = {
         "type": "object",
         "properties": {
-            "choice": {"type": "string", "enum": [*by_label, "unclear", "stop", "repeat"]}
+            "said": {"type": "string"},
+            "choice": {"type": "string", "enum": [*by_label, "unclear", "stop", "repeat"]},
         },
-        "required": ["choice"],
+        "required": ["said", "choice"],
         "additionalProperties": False,
     }
+    described = "\n".join(
+        f"- {option.label}: {option.hint}" if option.hint else f"- {option.label}"
+        for option in options
+    )
     output = await llm.json(
         [
             {"role": "system", "content": prompts.ANSWER_PARSER},
@@ -81,17 +123,20 @@ async def parse_answer(llm: LLM, instrument: Instrument, item: Item, text: str) 
                 "role": "user",
                 "content": (
                     f"Question: {instrument.stem} {item.text}\n"
-                    f"Options: {'; '.join(by_label)}\n"
-                    f"Answer: {text}"
+                    f"Options:\n{described}\n"
+                    f"The person's answer: {text}"
                 ),
             },
         ],
         schema,
-        max_tokens=30,
+        max_tokens=60,
     )
     choice = output.get("choice") if output else None
     if choice in by_label:
-        return ParsedAnswer(Intent.ANSWER, by_label[choice].value)
+        option = by_label[choice]
+        if instrument.scale == "frequency" and not _supported(text, option, options):
+            return ParsedAnswer(Intent.UNCLEAR)
+        return ParsedAnswer(Intent.ANSWER, option.value)
     if choice == "stop":
         return ParsedAnswer(Intent.STOP)
     if choice == "repeat":

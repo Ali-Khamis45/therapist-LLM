@@ -104,6 +104,14 @@ async def test_detector_takes_the_higher_of_rules_and_classifier(llm):
     assert (await detector.assess("I feel like such a burden")).risk is Risk.POSSIBLE
 
 
+async def test_a_rating_counts_even_when_the_model_quotes_no_evidence(llm):
+    detector = CrisisDetector(llm)
+    llm.answers["risk"] = {"evidence": "", "risk": "possible"}
+    assert (await detector.assess("sometimes", "Do you think about hurting yourself?")).risk is (
+        Risk.POSSIBLE
+    )
+
+
 async def test_detector_survives_classifier_failure(llm):
     detector = CrisisDetector(llm)
     llm.answers["risk"] = None

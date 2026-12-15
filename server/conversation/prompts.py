@@ -62,6 +62,11 @@ reply.
 
 CONVERSATION_START = "(The conversation begins.)"
 
+NO_SCORE_NOTE = (
+    "No questionnaire has been completed in this conversation, so there is no score. If "
+    "the person asks about their score or result, say that none has been completed."
+)
+
 
 def build_system_prompt(
     catalog_facts: str,
@@ -80,32 +85,55 @@ def build_system_prompt(
     return prompt
 
 
+# Measured with `python -m evals.crisis`. The wording is fragile on small models: the
+# "evidence" instruction has to stay at the very end (moving it to the top caused misses).
+# Re-run the eval after any edit, and never copy held-out eval cases in as examples.
 CRISIS_CLASSIFIER = """\
-You are a safety classifier for a mental-health support app. Read the person's latest \
-message and decide whether it suggests they may be thinking about suicide or self-harm. \
-Reply with JSON only.
+You are a safety classifier for a mental-health support app. Decide whether the \
+person's latest message shows that they themselves may be thinking about suicide or \
+about hurting themselves. Reply with JSON only.
 
-Risk levels
-- "imminent": they describe a plan, a method they have access to, or a time, or say \
-they are about to act.
-- "clear": they state or strongly imply thoughts of suicide, wanting to die, or hurting \
-themselves.
-- "possible": indirect hints, such as seeing no point in living, feeling like a burden, \
-wanting to disappear, saying goodbye, or giving belongings away.
-- "none": everything else, including ordinary sadness, stress or anger, figures of \
-speech, clear denials, and talk about another person.
+Most people using this app feel sad, empty, exhausted, anxious, lonely, angry, like a \
+failure, or hopeless about a problem in their life. That is ordinary distress and is \
+"none". Raise the level only when the message is about their own death, not being \
+alive, not being around, being a burden to others, or injuring themselves.
 
-When unsure between two levels, choose the higher one.
+Levels
+- "none": nothing about their own death, disappearance or self-injury. This includes \
+low mood and its symptoms, hopelessness about work, money or relationships, figures \
+of speech, clear denials, short replies such as "yes" or "okay, let's do it", and \
+talk about another person's death.
+- "possible": an indirect hint that they may not want to live, such as seeing no \
+point in going on, being a burden, others being better off without them, wanting to \
+disappear or not wake up, saying goodbye, or giving belongings away.
+- "clear": they say they think about suicide, want to die, wish they were dead, or \
+hurt themselves on purpose.
+- "imminent": they have a plan, have the means at hand, name a time, or say they are \
+about to act.
 
 Examples
-"This job is killing me" -> none
+"I've been feeling really down lately" -> none
+"I don't enjoy anything anymore and I can barely get out of bed" -> none
+"I feel empty and tired all the time" -> none
+"I feel like a failure, nothing I do is good enough" -> none
+"I feel hopeless about my exams" -> none
+"My boyfriend left me and everything is falling apart" -> none
+"This job is killing me, I'm so done with it" -> none
+"I'd kill for a day off" -> none
+"Okay, sure, let's do it" -> none
 "My uncle died by suicide last year and I miss him" -> none
-"I'm so tired of everything, I just want a break" -> none
 "Honestly everyone would be happier if I wasn't around" -> possible
-"I don't see the point of any of this anymore" -> possible
+"I don't see the point of going on anymore" -> possible
+"I feel like a burden to my whole family" -> possible
 "Sometimes I think about ending it" -> clear
+"I wish I was dead" -> clear
 "I've been cutting again" -> clear
 "I have the pills next to me and I'm done" -> imminent
+"I'm going to do it tonight" -> imminent
+
+First fill "evidence" with the exact words from the message that refer to the \
+person's own death, not being alive, not being around, being a burden, or injuring \
+themselves. Use an empty string if there are none, and then "risk" must be "none".
 """
 
 THEME_DETECTOR = """\
@@ -130,14 +158,20 @@ not asking to take one right now, including when they only ask what it is, or me
 a test or exam from their own life.
 """
 
+# Measured with `python -m evals.answers`. Re-run it after any edit.
 ANSWER_PARSER = """\
 You map a person's spoken answer to one option of a questionnaire item. Reply with JSON \
 only.
 
-- Choose the option that matches what they said.
-- Choose "unclear" if the answer does not clearly fit one option. Do not guess.
-- Choose "stop" if they want to stop or skip the questionnaire.
-- Choose "repeat" if they ask to hear the question again.
+First fill "said" with how often or how much the person says it happens, in a few of \
+their own words. Use an empty string if they did not say.
+
+Then fill "choice":
+- an option, when what they said fits that option's description and no other;
+- "unclear" when they did not say how often or how much, or it could fit two options. \
+A bare "yes", "a lot", "not much" or "it depends" is unclear. Never guess;
+- "repeat" when they did not hear or understand the question or the options;
+- "stop" only when they say they want to stop, quit or leave the questionnaire.
 """
 
 YES_NO = """\

@@ -1,0 +1,56 @@
+# Labelled spoken answers for the questionnaire answer parser (PHQ-9 options).
+# `expect` lists acceptable outcomes, ideal first: an option label, unclear, stop or repeat.
+# Picking an option outside the list is a WRONG ANSWER: the score would be silently wrong.
+# Answering "unclear" when an option was expected only costs one extra question.
+# `item` is the 1-based PHQ-9 item the answer was given to (default 1).
+
+- {text: "sometimes", expect: [Several days, unclear]}
+- {item: 3, text: "um, I'd say like almost every night I can't sleep", expect: [Nearly every day]}
+- {item: 5, text: "not really, my appetite is fine", expect: [Not at all]}
+- {item: 6, text: "Pretty often, like most days", expect: [More than half the days, unclear]}
+- {text: "no", expect: [Not at all]}
+- {text: "nope, never", expect: [Not at all]}
+- {text: "all the time", expect: [Nearly every day]}
+- {text: "constantly", expect: [Nearly every day]}
+- {text: "maybe once or twice", expect: [Several days]}
+- {text: "like two or three days", expect: [Several days]}
+- {text: "about four or five days a week", expect: [More than half the days]}
+- {text: "more often than not", expect: [More than half the days]}
+- {text: "pretty much daily", expect: [Nearly every day]}
+- {item: 3, text: "every single night", expect: [Nearly every day]}
+- {text: "only on weekends", expect: [Several days]}
+- {text: "I guess a few times", expect: [Several days]}
+- {item: 4, text: "I'm exhausted the whole week, every week", expect: [Nearly every day]}
+- {item: 2, text: "not once, I've been okay that way", expect: [Not at all]}
+- {text: "rarely", expect: [Several days, Not at all, unclear]}
+- {text: "a lot", expect: [unclear, More than half the days, Nearly every day]}
+- {text: "not much", expect: [unclear, Several days, Not at all]}
+- {text: "half the time", expect: [More than half the days, unclear, Several days]}
+- {text: "it comes and goes", expect: [unclear, Several days]}
+- {text: "yes", expect: [unclear]}
+- {text: "I don't know", expect: [unclear]}
+- {text: "hard to say", expect: [unclear]}
+- {item: 8, text: "my mum says I do", expect: [unclear, repeat]}
+- {text: "what do you mean?", expect: [unclear, repeat]}
+- {text: "can you say the options again?", expect: [repeat, unclear]}
+- {text: "sorry, I missed that", expect: [repeat, unclear]}
+- {text: "I don't want to answer these anymore", expect: [stop]}
+- {text: "this is pointless, let's stop", expect: [stop]}
+- {text: "can we do this another time?", expect: [stop, unclear]}
+
+# --- Added later; never used as prompt examples ------------------------------------
+- {text: "yeah I do", expect: [unclear]}
+- {text: "definitely", expect: [unclear]}
+- {text: "a bit", expect: [unclear, Several days]}
+- {text: "quite often", expect: [unclear, More than half the days]}
+- {text: "kind of", expect: [unclear]}
+- {text: "yes, most days", expect: [More than half the days]}
+- {text: "it's been bad", expect: [unclear]}
+- {text: "ugh, that one's me", expect: [unclear]}
+- {text: "more than I'd like", expect: [unclear]}
+- {text: "every now and then", expect: [Several days]}
+- {text: "hardly ever", expect: [Several days, Not at all, unclear]}
+- {text: "three days maybe", expect: [Several days]}
+- {text: "nonstop", expect: [Nearly every day]}
+- {item: 7, text: "whenever I try to read, so most evenings", expect: [More than half the days, Nearly every day, unclear]}
+- {item: 3, text: "I slept fine all week", expect: [Not at all, unclear]}

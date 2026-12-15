@@ -339,3 +339,60 @@ async def test_crisis_statement_while_an_offer_is_pending_takes_priority(orch, l
         await say(orch, text)
     assert orch.state is State.OFFER
     assert spoken(await say(orch, "yes, and I wish I was dead")) == scripts.CRISIS_MAIN
+
+
+# --- Behaviour found by running against a real small model ----------------------------
+
+
+async def test_vague_model_hint_does_not_interrupt_a_questionnaire(orch, llm, catalog):
+    await begin_phq9(orch, llm)
+    llm.answers["risk"] = "possible"
+    llm.answers["choice"] = "Nearly every day"
+
+    events = await say(orch, "um, almost every night I can't sleep")
+    assert orch.state is State.ASSESSMENT
+    assert ui(events, "item")[0]["number"] == 2
+
+    # The questionnaire item is not passed to the safety check as context.
+    risk_prompts = [m[-1]["content"] for key, m in llm.json_calls if key == "risk"]
+    assert catalog.get("phq9").items[0].text not in risk_prompts[-1]
+
+    llm.answers["risk"] = "clear"  # a clear statement still interrupts
+    await say(orch, "I think about it a lot, you know, not being here")
+    assert orch.state is State.CRISIS
+
+
+async def test_replies_are_cut_to_a_few_whole_sentences(orch, llm):
+    llm.reply = "One. Two!\nThree? Four. Five. Six and a half"
+    assert spoken(await say(orch, "Tell me everything")) == "One. Two! Three? Four."
+    assert orch.history[-1]["content"] == "One. Two! Three? Four."
+
+
+async def test_reply_cut_off_mid_sentence_drops_the_fragment(orch, llm):
+    llm.reply = "I hear you. That sounds like a lot to"
+    assert spoken(await say(orch, "Long story")) == "I hear you."
+    llm.reply = "No punctuation at all"
+    assert spoken(await say(orch, "Hm")) == "No punctuation at all"
+
+
+async def test_offer_turn_reply_is_short_and_asks_nothing_before_the_offer(orch, llm, catalog):
+    llm.answers["themes"] = ["low_mood"]
+    for text in ("a", "b", "c"):
+        await say(orch, text)
+    llm.reply = "That sounds heavy. Would you like to say more? A month is a long time. Extra."
+
+    events = await say(orch, "d")
+    assert orch.state is State.OFFER
+    assert spoken(events) == "That sounds heavy. " + catalog.get("phq9").offer
+
+
+async def test_model_is_told_when_no_score_exists(orch, llm):
+    await say(orch, "What was my score?")
+    assert prompts.NO_SCORE_NOTE in system_prompt(llm)
+
+    await begin_phq9(orch, llm)
+    for value in [1] * 8 + [0]:  # item 9 stays at zero so the crisis protocol is not started
+        await collect(orch.handle_option_selected(value))
+    await say(orch, "Okay")
+    assert prompts.NO_SCORE_NOTE not in system_prompt(llm)
+    assert "8 out of 27" in system_prompt(llm)
