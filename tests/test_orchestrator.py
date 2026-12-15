@@ -47,6 +47,10 @@ async def say(orch: Orchestrator, text: str) -> list:
     return await collect(orch.handle_user_turn(text))
 
 
+async def say_with(orch: Orchestrator, text: str, **kwargs) -> list:
+    return [event async for event in orch.handle_user_turn(text, **kwargs)]
+
+
 def spoken(events) -> str:
     return "".join(e.text for e in events if isinstance(e, Speak)).strip()
 
@@ -780,3 +784,22 @@ async def test_saying_no_to_the_list_goes_back_to_talking(orch, llm):
     await say(orch, "Can we do some assessments?")
     assert spoken(await say(orch, "no")) == scripts.OFFER_DECLINED
     assert spoken(await say(orch, "I just feel flat")) == llm.reply
+
+
+async def test_a_turn_heard_again_as_a_whole_replaces_its_pieces(orch, llm):
+    """The voice pipeline passes on a piece, the person carries on, and it then passes on
+    the whole turn, heard again. The first piece must not be counted twice."""
+
+    def cut_off(messages):  # the person carries on while the safety check is running
+        raise asyncio.CancelledError
+
+    llm.answers["risk"] = cut_off
+    with pytest.raises(asyncio.CancelledError):
+        await say(orch, "in mine")
+    llm.answers["risk"] = "none"
+
+    await say_with(orch, "in my entire life I never felt like this", replaces_unanswered=True)
+    users = [m["content"] for m in orch.history if m["role"] == "user"]
+    assert users == ["in my entire life I never felt like this"]
+    assert llm.stream_calls[-1][-1]["content"].endswith("in my entire life I never felt like this")
+    assert "in mine" not in llm.stream_calls[-1][-1]["content"]

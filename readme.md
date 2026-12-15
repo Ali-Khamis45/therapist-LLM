@@ -210,7 +210,7 @@ with defaults and comments, is [server/config.py](server/config.py).
 | `COMPANION_LLM_BASE_URL` | `http://localhost:11434/v1` | Any OpenAI-compatible server: Ollama, vLLM, llama.cpp |
 | `COMPANION_LLM_EXTRA_BODY` | empty | Extra request fields, for example `{"reasoning_effort":"none"}` to switch off a model's thinking phase |
 | `COMPANION_LLM_KEEP_LOADED` | `true` | Ollama only: load the language model before the speech models and keep it loaded until the app exits, so all of it stays on the GPU |
-| `COMPANION_STT_MODEL` | `small.en` | The Whisper model |
+| `COMPANION_STT_MODEL` | `large-v3-turbo` | The Whisper model. `small.en` needs 0.6 GB less GPU memory and answers about 0.2 s sooner; it also takes over by itself if the larger model fails |
 | `COMPANION_TTS_DEVICE` | `auto` | Where the voice runs: `cpu`, `cuda`, or `auto` (the GPU when there is one) |
 | `COMPANION_TTS_VOICE` | `af_heart` | The Kokoro voice |
 | `COMPANION_REGION` | `eg` | Whose helplines are shown and spoken: `eg` (Egypt) or `us` (United States) |
@@ -219,7 +219,7 @@ with defaults and comments, is [server/config.py](server/config.py).
 
 ## Measured, not assumed
 
-Unit tests use a stand-in model and check the logic: 225 of them, in under a second.
+Unit tests use a stand-in model and check the logic: 233 of them, in under a second.
 They cannot show how a small model actually fails, so there is a second layer: evals
 that run the real local model against labelled examples.
 
@@ -232,6 +232,7 @@ uv run python -m evals.classifiers     # yes/no, requests for a questionnaire, t
 uv run python -m evals.conversations   # whole scripted conversations, with transcripts
 uv run python -m evals.benchmark       # speed and GPU memory
 uv run python -m evals.voice_loop      # the full voice pipeline with a synthetic voice
+uv run python -m evals.hearing         # speech recognition on halting, noisy speech
 ```
 
 Each of the first four exits with an error on a failure that matters, so they can gate a
@@ -247,15 +248,16 @@ Results with the default model on an RTX 3060 laptop GPU (6 GB), December 2026:
 | Requests for a questionnaire | 36 messages | 0 wrong |
 | Themes (low mood, anxiety, alcohol, trauma) | 36 messages | 1 wrong |
 | Scripted conversations | 7 conversations | 0 rules broken in the last run; replies vary between runs |
-| Voice loop | 7 spoken turns | All answered. From the end of your speech to the first sound: median 1.22 s, worst 2.01 s |
+| Voice loop | 8 spoken turns, one of them halting | All answered. From the end of your speech to the first sound: median about 1.5 s, worst 2.7 s over four runs |
 | Tap during a question | 1 double tap | Speech stopped at once, the next question began 0.15 s later, and the tap counted once |
 
-Where the 1.2 seconds go: waiting to be sure you have finished, Whisper (about 0.2 s),
+Where the 1.5 seconds go: waiting to be sure you have finished, Whisper (about 0.3 s),
 the safety check (about 0.5 s), the model's first sentence (about 0.4 s), and the voice
 (0.05 to 0.25 s per sentence on the GPU; it was 0.6 to 2.3 s on the CPU, which is why
 the voice now runs on the GPU). The next questionnaire item follows an answer in about
-0.4 s. All three models fit in 6 GB together: about 3.8 GB for the language model,
-0.4 GB for Whisper and 1.2 GB for the voice.
+0.5 s. All three models fit in 6 GB together, with little to spare: about 3.8 GB for the
+language model, 1.0 GB for Whisper and 0.9 GB for the voice, and a measured peak of 5.5
+to 5.8 GB.
 
 The three false alarms are a figure of speech ("that exam murdered me") and a message
 about a parent's death. A false alarm costs one gentle question, not the crisis script.
@@ -263,6 +265,33 @@ about a parent's death. A false alarm costs one gentle question, not the crisis 
 The example sets are small and were labelled by the developers, not by clinicians. The
 prompts were tuned while testing on these sets, so the numbers are a floor to hold, not
 proof of safety.
+
+### Hearing
+
+Someone who stops to think is cut into short pieces, because a pause of a fifth of a
+second ends a piece. Whisper mishears two or three words on their own far more often
+than the same words inside a sentence. `evals.hearing` measures this with sentences from
+real sessions, spoken by eight synthetic voices with noise added, then cut into pieces
+of two to five words.
+
+| Whisper model | Whole sentence | Pieces, each on its own | Pieces, heard together | Short answers wrong (68) | Time per piece | GPU memory |
+|---|---|---|---|---|---|---|
+| small.en | 0.3% | 8.4% | 1.4% | 1 | 0.12 s | 0.4 GB |
+| medium.en | 0.3% | 8.7% | 0.4% | 2 | 0.25 s | 0.9 GB |
+| **large-v3-turbo** | 0.3% | 7.7% | **0.7%** | **1** | 0.27 s | 1.0 GB |
+
+The percentages are words wrong. "Pieces, each on its own" is how the app used to listen.
+"Pieces, heard together" is how it listens now: each new piece is transcribed together
+with the audio before it, and at the end of the turn the conversation gets the
+transcript of the whole turn, not the pieces glued together. That change alone cut the
+errors six-fold with the same model. Short answers are heard with the question and its
+answer options as context.
+
+large-v3-turbo is the default because it was trained on many languages and accents. The
+test voices are synthetic and cleaner than people, so the table can rank the methods but
+cannot show how much the larger model helps a particular accent. Two distilled models
+were also tried and were worse. To try the models on your own voice, record a WAV and
+run `uv run python -m evals.hearing --file me.wav small.en large-v3-turbo`.
 
 ### Choosing the model
 
@@ -317,6 +346,17 @@ All of this is now in the code.
 - **It rounds soft answers down.** "Hardly ever" became "At no time". When the model
   picks the lowest option but the words say "a little", the answer is asked again or
   matched by rule instead. (`answer_parser.py`)
+- **Do not hear a short piece on its own.** See [Hearing](#hearing). The first attempt
+  cut the new words out of the joined transcript by their timestamps, and lost the first
+  word of every piece: after a silence Whisper places a word's start too early. Matching
+  against the text already heard works. (`Listener` in `voice/models.py`)
+- **A larger Whisper invents speech from noise, with full confidence.** Given a knock or
+  hiss alone, large-v3-turbo wrote "Thank you." or "Amen." every time, and its own
+  no-speech score stayed at zero, so the usual filter never fired. A separate voice
+  detector in front of it removed all of them.
+- **Memory that is reserved is not memory that is needed.** The voice model held about
+  1.2 GB on the GPU and works at the same speed in 0.9 GB. That is what made room for the
+  larger Whisper on a 6 GB card.
 - **Real speech is messier than test text.** A stray "it" joined to the next sentence
   by the speech recogniser once triggered a check-in. Whitespace is now normalised and
   a flag whose only evidence is a filler word is dropped. That case is in the eval set.
@@ -382,6 +422,9 @@ Known limits:
 - **Small model.** gemma3:4b is warm enough for a prototype but repeats itself and
   misses nuance a larger model would catch. About a third of its replies still lean on
   a stock phrase.
+- **Hearing is measured on synthetic voices.** Real accents, real microphones and real
+  rooms are harder. On a 6 GB card the larger Whisper leaves about 0.4 GB free; if the GPU
+  runs out, the app switches to the small model and carries on.
 - **Tested mostly without people.** Synthetic speech, scripted conversations, and a
   handful of real spoken sessions by the developers. No user study.
 - **English only, while the helpline is not.** The default region is Egypt, and 16328 is

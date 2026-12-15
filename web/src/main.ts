@@ -96,6 +96,7 @@ function onServerMessage(raw: unknown): void {
       );
       break;
     case "result": card.showResult(message); break;
+    case "heard": transcript.setUser(message.text); break;
     case "assessment_closed": card.hideIf("item"); break;
     case "crisis_resources": void help.open(message.resources); break;
     case "state": if (message.state !== "offer") card.hideIf("offer"); break;

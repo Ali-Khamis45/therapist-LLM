@@ -40,6 +40,15 @@ export class Transcript {
     this.scrollToEnd();
   }
 
+  /**
+   * At the end of a turn the server sends the turn as it understood it, heard as a whole.
+   * It replaces the pieces shown while the person was talking.
+   */
+  setUser(text: string): void {
+    if (this.userLine) this.userLine.textContent = text;
+    else this.addUser(text);
+  }
+
   /** Sentences of one reply arrive one at a time and are joined into a single entry. */
   addBot(text: string): void {
     this.userLine = null;

@@ -23,14 +23,13 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.kokoro.tts import KokoroTTSService
-from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.transports.base_transport import BaseTransport
 
 from server.assessments.models import Catalog
 from server.config import Settings
 from server.conversation.orchestrator import Orchestrator
 from server.llm import LLM
-from server.voice.models import build_stt, build_tts
+from server.voice.models import SharedWhisperSTT, build_stt, build_tts
 from server.voice.processor import ConversationProcessor, StartConversationFrame
 
 log = logging.getLogger(__name__)
@@ -41,7 +40,7 @@ class Stages:
     """The transport-independent part of the pipeline, in order."""
 
     orchestrator: Orchestrator
-    stt: WhisperSTTService
+    stt: SharedWhisperSTT
     user_aggregator: FrameProcessor  # turn detection; emits the finished user turn
     conversation: ConversationProcessor
     tts: KokoroTTSService
@@ -63,11 +62,12 @@ def build_stages(llm: LLM, catalog: Catalog, settings: Settings) -> Stages:
             empty_user_turn=None,
         ),
     )
+    stt = build_stt(settings)
     return Stages(
         orchestrator=orchestrator,
-        stt=build_stt(settings),
+        stt=stt,
         user_aggregator=user_aggregator,
-        conversation=ConversationProcessor(orchestrator),
+        conversation=ConversationProcessor(orchestrator, stt.listener),
         tts=build_tts(settings),
         assistant_aggregator=assistant_aggregator,
     )

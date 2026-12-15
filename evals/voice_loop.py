@@ -36,6 +36,7 @@ from pipecat.workers.runner import WorkerRunner
 from server.assessments.models import load_catalog
 from server.config import Settings
 from server.llm import OpenAICompatLLM
+from server.voice.models import _kokoro
 from server.voice.pipeline import build_stages
 from server.voice.processor import StartConversationFrame
 
@@ -45,8 +46,10 @@ USER_VOICE = "am_michael"
 
 # A tuple is a tap on the screen instead of speech: ("tap", value). It is sent as soon as
 # the reply to the line before it starts, to check that a tap cuts the speech off.
+# A list is one sentence said haltingly: its parts are spoken with a pause between them.
 SCRIPT = [
     "Hi. I've been feeling really down lately.",
+    ["I've been struggling in", "a one-way relationship and I", "cannot process or do anything"],
     "I don't enjoy anything anymore, even the things I used to love.",
     "Can I take the depression questionnaire?",
     ("tap", 1),
@@ -144,8 +147,10 @@ async def main() -> int:
         f"models loaded in {time.perf_counter() - started:.1f}s "
         f"(LLM {settings.llm_model}, Whisper {settings.stt_model}, voice {settings.tts_voice})"
     )
-    kokoro = Kokoro(
-        str(KOKORO_CACHE_DIR / "kokoro-v1.0.onnx"), str(KOKORO_CACHE_DIR / "voices-v1.0.bin")
+    # The synthetic user's voice runs on the CPU, so that the GPU holds only what the
+    # app itself holds and memory use here matches a live session.
+    kokoro = _kokoro(
+        str(KOKORO_CACHE_DIR / "kokoro-v1.0.onnx"), str(KOKORO_CACHE_DIR / "voices-v1.0.bin"), "cpu"
     )
 
     capture = Capture()
@@ -196,10 +201,17 @@ async def main() -> int:
                 f"{capture.first_audio_at - tapped_at:.2f}s: {after}"
             )
             continue
-        pcm = synthesize_user(kokoro, line)
         turns_before = sum(1 for m in stages.orchestrator.history if m["role"] == "user")
         capture.reset()
-        await feed(worker, pcm)
+        if isinstance(line, list):
+            pause = bytes(MIC_RATE * 2 * 6 // 10)  # 0.6 s of silence
+            for part in line[:-1]:
+                await feed(worker, synthesize_user(kokoro, part) + pause)
+            await feed(worker, synthesize_user(kokoro, line[-1]))
+            line = " ... ".join(line)
+            capture.reset()  # a reply that started during a pause was cut off; time the last
+        else:
+            await feed(worker, synthesize_user(kokoro, line))
         spoke_until = time.perf_counter()
         tap_next = index + 1 < len(SCRIPT) and isinstance(SCRIPT[index + 1], tuple)
         if tap_next:

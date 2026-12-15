@@ -32,7 +32,11 @@ class Settings:
     reply_max_sentences: int = 4  # spoken replies stay short
 
     # Speech. Whisper shares the GPU with the LLM.
-    stt_model: str = "small.en"
+    # Measured with `python -m evals.hearing`. large-v3-turbo was trained on many languages
+    # and accents and makes about half the mistakes of small.en on halting speech; it
+    # takes 0.9 GB of GPU memory and 0.15 s more per turn. small.en (0.4 GB) is the
+    # fallback for a smaller GPU or the CPU.
+    stt_model: str = "large-v3-turbo"
     stt_device: str = "cuda"
     stt_compute_type: str = "int8_float16"
     # Where the voice (Kokoro) runs: "cpu", "cuda", or "auto" for the GPU when the

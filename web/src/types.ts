@@ -50,5 +50,6 @@ export type ServerMessage =
   | ResultMessage
   | { type: "offer"; instrument: string; name: string }
   | { type: "assessment_closed" }
+  | { type: "heard"; text: string }
   | { type: "crisis_resources"; resources: Resource[] }
   | { type: "state"; state: "chat" | "offer" | "assessment" | "results" | "crisis" };

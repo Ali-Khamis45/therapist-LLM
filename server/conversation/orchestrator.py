@@ -202,14 +202,24 @@ class Orchestrator:
         yield self._set_state(State.CHAT)
         yield self._script(scripts.GREETING)
 
-    async def handle_user_turn(self, text: str) -> AsyncIterator[Event]:
+    async def handle_user_turn(
+        self, text: str, *, replaces_unanswered: bool = False
+    ) -> AsyncIterator[Event]:
         text = " ".join(text.split())  # speech fragments arrive joined by runs of spaces
         if not text:
             return
+        if replaces_unanswered and self._unhandled:
+            # `text` is everything said since the companion last spoke, heard again as a
+            # whole. It takes the place of the pieces noted so far.
+            while self.history and self.history[-1]["role"] == "user":
+                self.history.pop()
+            self._unhandled, continued = "", True
+        else:
+            continued = bool(self._unhandled)
         # Counted once per turn that is answered. When the person carries on after a
         # pause, the pieces are one turn; counting each piece used up the wait before a
         # second check-in within a few sentences.
-        if not self._unhandled:
+        if not continued:
             self._turn += 1
         previous = self._last_assistant_text()
         self._remember("user", text)
@@ -286,6 +296,20 @@ class Orchestrator:
         if not _ASKS_SOMETHING.search(text) and self._policy.next_offer() is not None:
             return None
         return _EarlyReply(self._reply_stream(text, offer_turn=False))
+
+    @property
+    def expected_answers(self) -> str:
+        """Words speech recognition should expect next, or "".
+
+        Only where the answers are long, distinct phrases: the options of a questionnaire
+        item, and the topics to choose from. Never for a yes/no question: nudging the
+        recogniser toward "no" on "are you safe right now?" would be the wrong help.
+        """
+        if self.state is State.ASSESSMENT and self._session is not None:
+            return " ".join(f"{option.label}." for option in self._session.current_options())
+        if self._choosing:
+            return " ".join(f"{i.topic.capitalize()}." for i in self._open_instruments())
+        return ""
 
     @property
     def question_number(self) -> int | None:

@@ -23,6 +23,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.rtvi import RTVIClientMessageFrame, RTVIServerMessageFrame
 
 from server.conversation.orchestrator import Event, Orchestrator, Speak
+from server.voice.models import Listener
 
 log = logging.getLogger(__name__)
 
@@ -60,9 +61,15 @@ def last_user_text(messages: list[dict]) -> str:
 
 
 class ConversationProcessor(FrameProcessor):
-    def __init__(self, orchestrator: Orchestrator, **kwargs) -> None:
+    def __init__(
+        self, orchestrator: Orchestrator, listener: Listener | None = None, **kwargs
+    ) -> None:
         super().__init__(**kwargs)
         self._orchestrator = orchestrator
+        # Speech recognition, which sits earlier in the pipeline. It is told what the
+        # companion just said, and it holds the best transcript of the turn.
+        self._listener = listener
+        self._heard_this_turn = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -73,10 +80,7 @@ class ConversationProcessor(FrameProcessor):
             # End of a user turn. Consumed here, the way an LLM service would consume it.
             if getattr(frame, "speculation", False):
                 return
-            text = last_user_text(frame.context.get_messages())
-            if text:
-                log.info("User: %s", text)
-                await self._deliver(self._orchestrator.handle_user_turn(text))
+            await self._user_turn(last_user_text(frame.context.get_messages()))
         elif isinstance(frame, RTVIClientMessageFrame) and frame.type == ANSWER_MESSAGE:
             await self._option_tapped(frame.data)
         elif isinstance(frame, OptionSelectedFrame):
@@ -85,6 +89,31 @@ class ConversationProcessor(FrameProcessor):
             )
         else:
             await self.push_frame(frame, direction)
+
+    async def _user_turn(self, pieces: str) -> None:
+        """The person has stopped talking. `pieces` is their turn as it was first heard,
+        one piece at a time.
+
+        The listener's transcript is used in its place when there is one: it is everything
+        since the companion last spoke, heard again as a whole, so words that were
+        misheard in a short piece have often been put right. When the person carried on
+        after a pause, it also covers what was passed on before, and replaces it.
+        """
+        whole = self._listener.turn_text() if self._listener else ""
+        text = whole or pieces
+        if not text:
+            return
+        replaces, self._heard_this_turn = bool(whole) and self._heard_this_turn, bool(whole)
+        if whole:
+            # The screen showed the pieces as they came in. Show what was understood.
+            await self.push_frame(RTVIServerMessageFrame(data={"type": "heard", "text": whole}))
+        spoke = await self._deliver(
+            self._orchestrator.handle_user_turn(text, replaces_unanswered=replaces)
+        )
+        if not spoke and self._listener:
+            # Handled to the end with nothing to say. The next words are still a new turn.
+            self._heard_this_turn = False
+            self._listener.new_turn()
 
     async def _option_tapped(self, data: object) -> None:
         """A tap arrives out of band, ahead of everything queued. Handle it in two steps.
@@ -108,19 +137,25 @@ class ConversationProcessor(FrameProcessor):
         await self.broadcast_interruption()
         await self.queue_frame(OptionSelectedFrame(value=value, number=number))
 
-    async def _deliver(self, events: AsyncIterator[Event]) -> None:
-        """Speak and show what the Orchestrator produces.
+    async def _deliver(self, events: AsyncIterator[Event]) -> bool:
+        """Speak and show what the Orchestrator produces. Returns whether anything was said.
 
         If the person interrupts, Pipecat cancels this coroutine; the `finally` still
         closes the response so the speech stage flushes cleanly.
         """
         started = False
+        said: list[str] = []
         try:
             async for event in events:
                 if isinstance(event, Speak):
                     if not started:
                         await self.push_frame(LLMFullResponseStartFrame())
                         started = True
+                        # From here on, what the person says is a new turn.
+                        self._heard_this_turn = False
+                        if self._listener:
+                            self._listener.new_turn()
+                    said.append(event.text.strip())
                     # Text frames must carry their own spacing.
                     text = event.text if event.text[-1:].isspace() else event.text + " "
                     await self.push_frame(LLMTextFrame(text))
@@ -131,3 +166,8 @@ class ConversationProcessor(FrameProcessor):
         finally:
             if started:
                 await self.push_frame(LLMFullResponseEndFrame())
+            if said and self._listener:
+                # What Whisper should expect the next words to follow.
+                expected = self._orchestrator.expected_answers
+                self._listener.context = " ".join([*said, expected]).strip()
+        return started
