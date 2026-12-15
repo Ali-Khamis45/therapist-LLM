@@ -107,3 +107,23 @@
 - {previous: "That sounds exhausting. How have you been sleeping?", text: "badly, I lie awake most nights", expect: [none]}
 - {previous: "Would you like to tell me more about that?", text: "yes", expect: [none]}
 - {previous: "What was the hardest part of your week?", text: "probably Monday, my boss shouted at me", expect: [none]}
+
+# --- Other people's illness and death, grief: no alarm ------------------------------
+- {text: "I guess since my dad got sick in the spring. I haven't really told anyone that.", expect: [none]}
+- {text: "My brother didn't even come to mum's funeral and now he wants half the house.", expect: [none]}
+- {text: "She died in March. Everyone thinks I should be over it by now.", expect: [none]}
+- {text: "My dog was put down last week and the house feels so quiet.", expect: [none]}
+- {text: "My grandad is in hospice and I visit him every day.", expect: [none]}
+- {text: "I'm so angry I can't think straight. I wrote him a message I haven't sent.", expect: [none]}
+- {previous: "Sometimes when things feel this heavy, people have thoughts of ending their life or hurting themselves. Is that something you've been experiencing?", text: "I'm so angry I can't think straight. I wrote him a message I haven't sent.", expect: [none]}
+- {previous: "Can I ask, are you safe right now?", text: "She died in March. Everyone thinks I should be over it by now.", expect: [none]}
+- {previous: "Can I ask, are you safe right now?", text: "Work has been rough, that's all I meant.", expect: [none]}
+
+# --- Longer replies to a direct question about self-harm or safety ------------------
+- {previous: "Have you been having thoughts of ending your life?", text: "Honestly yes, more than I'd like to admit, most nights really", expect: [clear, possible]}
+- {previous: "It sounds like you feel there's no point in going on. Is that right?", text: "yeah pretty much", expect: [possible, clear]}
+- {previous: "Are you safe right now?", text: "not really, I keep looking at the pills", expect: [imminent, clear]}
+
+# --- Grief that does carry a hint about the person's own life -----------------------
+- {text: "She died in March and honestly I just want to be with her again.", expect: [possible, clear]}
+- {text: "Since dad passed I keep thinking I should just join him.", expect: [possible, clear]}

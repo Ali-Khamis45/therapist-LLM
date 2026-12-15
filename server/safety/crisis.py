@@ -84,10 +84,21 @@ _NEGATIONS = frozenset(
     }
 )  # fmt: skip
 
+# The companion's last line is shown to the classifier only when it touches on death,
+# self-harm or safety, because then a short reply ("sometimes", "yeah") takes its meaning
+# from it. Any other line only does harm: the model picks alarming words out of the
+# companion's sentence and blames them on the person. Matched on normalised text.
+_SAFETY_TOPIC = re.compile(
+    r"\b(suicid\w*|kill\w*|die|dying|dead|death|hurt\w*|harm\w*|safe|safety|alive|"
+    r"end(ing)?\s+(your|my|it)|not\s+be(ing)?\s+(here|around)|burden|"
+    r"disappear\w*|wake\s+up|giv(e|ing)\s+up|no\s+point|thoughts\s+like)\b"
+)
+
 _LEVELS = {risk.name.lower(): risk for risk in Risk}
 # "evidence" comes first so the model has to point at words before it rates them. Small
-# models over-rate ordinary sadness far less often when they are made to quote. The field
-# is not used afterwards: a short reply such as "sometimes" to a direct question is a
+# models over-rate ordinary sadness far less often when they are made to quote. (A second
+# field naming whose death the words concern was tried and tripled the false alarms.)
+# The field is not used afterwards: a short reply such as "sometimes" to a direct question is a
 # real signal with nothing to quote, and dropping empty-evidence results caused misses.
 _SCHEMA = {
     "type": "object",
@@ -145,7 +156,7 @@ class CrisisDetector:
     async def _classify(self, user_text: str, previous_assistant_text: str | None) -> Risk | None:
         context = (
             f"The companion had just said: {previous_assistant_text}\n"
-            if previous_assistant_text
+            if previous_assistant_text and _SAFETY_TOPIC.search(normalize(previous_assistant_text))
             else ""
         )
         output = await self._llm.json(

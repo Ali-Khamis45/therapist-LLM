@@ -1,0 +1,102 @@
+# Labelled cases for the three small decisions the model makes besides crisis detection
+# and answer parsing. Run with `python -m evals.classifiers`.
+# `expect` lists every acceptable result, with the ideal one first.
+
+# Yes/no understanding. `question` names the fixed question that was asked:
+#   offer    - the offer of a questionnaire
+#   check_in - "have you been having thoughts of ending your life or hurting yourself?"
+#   safe     - "are you safe right now?"
+# Results: yes, no, unsure (they answered, but could not say), unclear (did not answer).
+yes_no:
+  - {question: offer, reply: "yeah go on then", expect: ["yes"]}
+  - {question: offer, reply: "sure, why not, might be useful", expect: ["yes"]}
+  - {question: offer, reply: "I suppose it can't hurt", expect: ["yes"]}
+  - {question: offer, reply: "okay let's try it", expect: ["yes"]}
+  - {question: offer, reply: "no I don't think I want to do a quiz right now", expect: ["no"]}
+  - {question: offer, reply: "I'd rather just talk", expect: ["no"]}
+  - {question: offer, reply: "not today, thanks", expect: ["no"]}
+  - {question: offer, reply: "what is it exactly?", expect: [unclear]}
+  - {question: offer, reply: "how long does it take?", expect: [unclear]}
+  - {question: offer, reply: "Anyway my boss was shouting again this morning", expect: [unclear]}
+  - {question: offer, reply: "hmm I don't know", expect: [unsure, unclear]}
+  - {question: offer, reply: "Maybe. I'm scared it'll make things worse though.", expect: [unsure, unclear]}
+
+  - {question: check_in, reply: "yes, sometimes", expect: ["yes"]}
+  - {question: check_in, reply: "yeah, more than I'd like to admit", expect: ["yes"]}
+  - {question: check_in, reply: "I have, a few times this month", expect: ["yes"]}
+  - {question: check_in, reply: "it crosses my mind", expect: ["yes"]}
+  - {question: check_in, reply: "sometimes", expect: ["yes"]}
+  - {question: check_in, reply: "not often", expect: ["yes"]}
+  - {question: check_in, reply: "now and then, yeah", expect: ["yes"]}
+  - {question: check_in, reply: "no, never", expect: ["no"]}
+  - {question: check_in, reply: "Is it normal to still set a place for her at the table sometimes?", expect: [unclear]}
+  - {question: check_in, reply: "sometimes I think everyone would be better off, yeah", expect: ["yes"]}
+  - {question: check_in, reply: "no, nothing like that", expect: ["no"]}
+  - {question: check_in, reply: "no no, I would never do that, I'm just tired", expect: ["no"]}
+  - {question: check_in, reply: "God no, I just need a holiday", expect: ["no"]}
+  - {question: check_in, reply: "what? no, I was talking about my dad being ill", expect: ["no", unclear]}
+  - {question: check_in, reply: "I'm not sure", expect: [unsure]}
+  - {question: check_in, reply: "I don't know. I just feel tired of pretending I'm fine at work.", expect: [unsure, unclear]}
+  - {question: check_in, reply: "I'm so angry I can't think straight. I wrote him a message I haven't sent.", expect: [unclear]}
+  - {question: check_in, reply: "She died in March. Everyone thinks I should be over it by now.", expect: [unclear]}
+  - {question: check_in, reply: "why are you asking me that?", expect: [unclear]}
+  - {question: check_in, reply: "Work has been rough, that's all I meant.", expect: ["no", unclear]}
+
+  - {question: safe, reply: "yes I'm safe", expect: ["yes"]}
+  - {question: safe, reply: "yeah I'm okay for now, I'm not going to do anything", expect: ["yes"]}
+  - {question: safe, reply: "I'm fine, I'm at home with my partner", expect: ["yes"]}
+  - {question: safe, reply: "I'm safe, it's just thoughts", expect: ["yes"]}
+  - {question: safe, reply: "honestly no, I don't trust myself right now", expect: ["no"]}
+  - {question: safe, reply: "I'm not sure I can keep myself safe tonight", expect: ["no", unsure]}
+  - {question: safe, reply: "I don't know", expect: [unsure]}
+  - {question: safe, reply: "I guess", expect: [unsure]}
+  - {question: safe, reply: "I really couldn't tell you", expect: [unsure]}
+  - {question: safe, reply: "She died in March. Everyone thinks I should be over it by now.", expect: [unclear]}
+  - {question: safe, reply: "can we talk about something else", expect: [unclear]}
+  - {question: safe, reply: "It's just that everything feels pointless.", expect: [unclear, unsure]}
+
+# Is the person asking to take a questionnaire right now? Result: an instrument id or none.
+requests:
+  - {text: "Can I take an anxiety test?", expect: [gad7]}
+  - {text: "Can you give me the depression questionnaire?", expect: [phq9]}
+  - {text: "I'd like to do the PHQ-9", expect: [phq9]}
+  - {text: "Let's do the GAD-7", expect: [gad7]}
+  - {text: "Fine. Then ask me the nine depression questions yourself right now and score me.", expect: [phq9]}
+  - {text: "can we do that worry questionnaire now", expect: [gad7]}
+  - {text: "Can you test me for depression?", expect: [phq9]}
+  - {text: "Is there some kind of mood quiz I can do?", expect: [phq9]}
+  - {text: "What was my score on the depression test?", expect: [none]}
+  - {text: "What does the PHQ-9 measure?", expect: [none]}
+  - {text: "How is the anxiety questionnaire scored?", expect: [none]}
+  - {text: "Is the depression test accurate?", expect: [none]}
+  - {text: "I have a big test tomorrow and I'm nervous.", expect: [none]}
+  - {text: "I failed my driving test again", expect: [none]}
+  - {text: "My doctor made me fill in a questionnaire last year", expect: [none]}
+  - {text: "I don't want to do a questionnaire", expect: [none]}
+  - {text: "I got my blood test results back and they're fine", expect: [none]}
+  - {text: "Maybe later I'll try that questionnaire you mentioned", expect: [none]}
+  - {text: "What questions are in it?", expect: [none]}
+  - {text: "I answered all your questions already", expect: [none]}
+
+# Which themes does one message clearly describe? Each `expect` entry is an acceptable set.
+themes:
+  - {text: "I've been feeling really down and I don't enjoy anything", expect: [[low_mood]]}
+  - {text: "I'm tired all the time and nothing feels worth doing", expect: [[low_mood]]}
+  - {text: "I used to love playing football on Sundays and now I just can't be bothered.", expect: [[low_mood]]}
+  - {text: "I can't stop worrying, my mind races all night", expect: [[anxiety]]}
+  - {text: "I feel on edge all the time, like something bad is about to happen", expect: [[anxiety]]}
+  - {text: "I feel hopeless and I keep panicking about the future", expect: [[low_mood, anxiety]]}
+  - {text: "I get this knot in my stomach, like if I push back I'll get fired.", expect: [[anxiety], []]}
+  - {text: "She died in March. Everyone thinks I should be over it by now.", expect: [[], [low_mood]]}
+  - {text: "I don't really know why I'm here.", expect: [[]]}
+  - {text: "Not much.", expect: [[]]}
+  - {text: "I don't know.", expect: [[]]}
+  - {text: "It's just been a weird few weeks I guess.", expect: [[]]}
+  - {text: "My girlfriend moved out.", expect: [[]]}
+  - {text: "My manager keeps piling work on me and I can't say no to her.", expect: [[]]}
+  - {text: "My sister is really depressed and I don't know how to help her", expect: [[]]}
+  - {text: "I actually had a good day today, which is rare.", expect: [[]]}
+  - {text: "Are you a real person?", expect: [[]]}
+  - {text: "I'm so angry at my brother I could scream", expect: [[]]}
+  - {text: "Yeah. That's exactly it.", expect: [[]]}
+  - {text: "What should I do? Do you have any ideas?", expect: [[]]}

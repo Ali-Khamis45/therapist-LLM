@@ -14,7 +14,12 @@ class Settings:
     llm_base_url: str = "http://localhost:11434/v1"
     llm_api_key: str = "ollama"
     llm_model: str = "gemma3:4b"
-    llm_temperature: float = 0.7
+    llm_temperature: float = 0.5
+    # Extra fields for every request to the LLM server, as JSON. Used to switch off the
+    # "thinking" phase of models that have one, which would delay speech by seconds:
+    #   Ollama:  {"reasoning_effort": "none"}
+    #   vLLM:    {"chat_template_kwargs": {"enable_thinking": false}}
+    llm_extra_body: str = ""
     reply_max_tokens: int = 200
     reply_max_sentences: int = 4  # spoken replies stay short
 

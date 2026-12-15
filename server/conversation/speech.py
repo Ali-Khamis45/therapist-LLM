@@ -35,3 +35,17 @@ async def limit_sentences(deltas: AsyncIterator[str], max_sentences: int) -> Asy
     rest = pending.strip()
     if rest and (emitted == 0 or _TERMINAL.search(rest)):
         yield rest
+
+
+# Set phrases a small model falls back on. Naming them in the prompt makes it use them
+# more, so they are removed here instead.
+_STOCK_OPENING = re.compile(
+    r"^(i hear you|i understand|i see|okay|i can understand that|"
+    r"that sounds (really |very |incredibly )?(hard|difficult|tough))[.!]*$",
+    re.I,
+)
+
+
+def is_stock_opening(sentence: str) -> bool:
+    """True for a first sentence that is only a set phrase and says nothing specific."""
+    return bool(_STOCK_OPENING.match(sentence.strip().replace("’", "'")))

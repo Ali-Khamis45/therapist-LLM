@@ -66,6 +66,11 @@ CHECK_IN_UNCLEAR = (
 
 SAFE_QUESTION = "Are you safe right now?"
 
+SAFE_AGAIN = (
+    "I hear you, and I do want to come back to that. First I need to ask once more, "
+    "because it matters to me: are you safe right now?"
+)
+
 ITEM_FLAG_PREFIX = "Before we go on, I want to come back to the answer you just gave. "
 
 CRISIS_MAIN = (

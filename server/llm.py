@@ -39,6 +39,13 @@ class OpenAICompatLLM:
 
     def __init__(self, settings: Settings) -> None:
         self._model = settings.llm_model
+        try:
+            extra = json.loads(settings.llm_extra_body) if settings.llm_extra_body else None
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"COMPANION_LLM_EXTRA_BODY is not valid JSON: {exc}") from exc
+        if extra is not None and not isinstance(extra, dict):
+            raise ValueError("COMPANION_LLM_EXTRA_BODY must be a JSON object")
+        self._extra_body: dict[str, Any] | None = extra
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key)
 
     async def check(self) -> str | None:
@@ -56,7 +63,10 @@ class OpenAICompatLLM:
         """Load the model into memory so the first real reply is not delayed."""
         try:
             await self._client.chat.completions.create(
-                model=self._model, messages=[{"role": "user", "content": "Hi"}], max_tokens=1
+                model=self._model,
+                messages=[{"role": "user", "content": "Hi"}],
+                max_tokens=1,
+                extra_body=self._extra_body,
             )
         except OpenAIError as exc:
             log.warning("Could not warm the model: %s", exc)
@@ -71,6 +81,7 @@ class OpenAICompatLLM:
                 max_tokens=max_tokens,
                 temperature=temperature,
                 stream=True,
+                extra_body=self._extra_body,
             )
             async for chunk in response:
                 if chunk.choices and (delta := chunk.choices[0].delta.content):
@@ -87,6 +98,7 @@ class OpenAICompatLLM:
                 messages=messages,  # type: ignore[arg-type]
                 max_tokens=max_tokens,
                 temperature=0,
+                extra_body=self._extra_body,
                 response_format={
                     "type": "json_schema",
                     "json_schema": {"name": "output", "schema": schema, "strict": True},

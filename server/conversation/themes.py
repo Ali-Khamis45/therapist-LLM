@@ -20,9 +20,39 @@ THEME_DESCRIPTIONS = {
     "anxiety": "worry that is hard to control; feeling nervous, tense, on edge or panicky",
 }
 
+# Words that have to appear in what the model quotes before a theme counts. The model
+# alone tags nearly every message; the model and a cue word together are rarely wrong.
+# Matched on normalised text (lowercase, no apostrophes).
+THEME_CUES = {
+    "low_mood": re.compile(
+        r"\b(down|sad|empty|hopeless|flat|numb|depressed|miserable|unhappy|low|lonely|"
+        r"cry|crying|cried|tearful|tired|exhausted|drained|worthless|pointless|failure|"
+        r"no energy|cant be bothered|dont enjoy|enjoy anything|no interest|lost interest|"
+        r"worth doing|dont care|nothing matters|out of bed)\b"
+    ),
+    "anxiety": re.compile(
+        r"\b(worry|worries|worried|worrying|anxious|anxiety|nervous|panic|panicking|panicky|"
+        r"on edge|tense|scared|afraid|fear|dread|dreading|racing|races|restless|stressed|"
+        r"overthinking|knot|cant relax|cant switch off|shaking|pounding)\b"
+    ),
+}
+
+# A cheap filter: the model is only asked when the message could be a request at all.
 _REQUEST_HINT = re.compile(
-    r"\b(questionnaire|quiz|test|screen|screener|screening|assessment|survey|checklist)\b"
+    r"\b(questionnaires?|quiz|tests?|tested|screen|screener|screening|assessment|survey|"
+    r"checklist|score me|(nine|seven|depression|anxiety|mood|worry) questions)\b"
 )
+
+
+def _supported(theme: str, quote: object, normalized_message: str) -> bool:
+    """True if `quote` is a real excerpt of the message and holds a cue for the theme."""
+    if not isinstance(quote, str):
+        return False
+    words = normalize(quote)
+    if not words or words not in normalized_message:
+        return False
+    cue = THEME_CUES.get(theme)
+    return cue is None or bool(cue.search(words))
 
 
 class ThemeDetector:
@@ -39,12 +69,16 @@ class ThemeDetector:
         described = "\n".join(
             f"- {theme}: {THEME_DESCRIPTIONS.get(theme, theme)}" for theme in self._themes
         )
+        # One string per theme for the quoted words, then the list. A theme counts only
+        # if the model listed it and the words it quoted really are in the message.
+        quotes = {theme: {"type": "string"} for theme in self._themes}
         schema = {
             "type": "object",
             "properties": {
-                "themes": {"type": "array", "items": {"type": "string", "enum": self._themes}}
+                **quotes,
+                "themes": {"type": "array", "items": {"type": "string", "enum": self._themes}},
             },
-            "required": ["themes"],
+            "required": [*self._themes, "themes"],
             "additionalProperties": False,
         }
         output = await self._llm.json(
@@ -53,12 +87,17 @@ class ThemeDetector:
                 {"role": "user", "content": user_text},
             ],
             schema,
-            max_tokens=40,
+            max_tokens=80,
         )
         found = output.get("themes") if output else None
-        if not isinstance(found, list):
+        if not isinstance(found, list) or output is None:
             return set()
-        return {theme for theme in found if theme in self._themes}
+        message = normalize(user_text)
+        return {
+            theme
+            for theme in found
+            if theme in self._themes and _supported(theme, output.get(theme), message)
+        }
 
     async def detect_request(self, user_text: str) -> Instrument | None:
         """The instrument the person is explicitly asking to take, if any."""
@@ -70,8 +109,11 @@ class ThemeDetector:
         listed = "\n".join(f"- {i.id}: {i.name}, about {i.measures}" for i in self._catalog)
         schema = {
             "type": "object",
-            "properties": {"request": {"type": "string", "enum": [*ids, "none"]}},
-            "required": ["request"],
+            "properties": {
+                "wants": {"type": "string"},
+                "request": {"type": "string", "enum": [*ids, "none"]},
+            },
+            "required": ["wants", "request"],
             "additionalProperties": False,
         }
         output = await self._llm.json(
@@ -80,7 +122,7 @@ class ThemeDetector:
                 {"role": "user", "content": user_text},
             ],
             schema,
-            max_tokens=20,
+            max_tokens=50,
         )
         requested = output.get("request") if output else None
         return self._catalog.get(requested) if isinstance(requested, str) else None

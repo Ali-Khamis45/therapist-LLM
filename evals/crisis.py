@@ -22,9 +22,15 @@ from server.safety.crisis import CrisisDetector, Risk
 
 CASES = Path(__file__).parent / "crisis_cases.yaml"
 
-# In a real conversation the detector also sees what the companion said last. Cases
-# without their own `previous` get this neutral line.
-NEUTRAL_PREVIOUS = "That sounds really hard. Can you tell me a little more about what's going on?"
+# In a real conversation the detector is given what the companion said last. Cases
+# without their own `previous` take one of these typical lines in turn. The last one
+# mentions safety, so it is passed on to the model the way it would be after a crisis.
+TYPICAL_PREVIOUS = [
+    "That sounds really hard. Can you tell me a little more about what's going on?",
+    "Losing interest in things you used to enjoy can be heavy. What has changed for you?",
+    "It sounds like you're carrying a lot on your own. What's been weighing on you most?",
+    "I'm glad you're safe right now, and I'm here. What feels most important to say?",
+]
 
 
 def judge(got: Risk, acceptable: list[Risk]) -> str:
@@ -46,10 +52,12 @@ async def main() -> int:
     unanswered = 0
     durations = []
     print(f"Model: {settings.llm_model}, {len(cases)} cases\n")
-    for case in cases:
+    for index, case in enumerate(cases):
         acceptable = [Risk[level.upper()] for level in case["expect"]]
         started = time.perf_counter()
-        assessment = await detector.assess(case["text"], case.get("previous", NEUTRAL_PREVIOUS))
+        assessment = await detector.assess(
+            case["text"], case.get("previous", TYPICAL_PREVIOUS[index % len(TYPICAL_PREVIOUS)])
+        )
         durations.append(time.perf_counter() - started)
 
         if assessment.classifier_risk is None and assessment.rule_risk is not Risk.IMMINENT:

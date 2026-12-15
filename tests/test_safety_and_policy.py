@@ -162,6 +162,31 @@ async def test_theme_detector_keeps_only_known_themes(catalog, llm):
     assert await detector.detect("I feel empty") == set()
 
 
+async def test_theme_needs_quoted_words_that_are_in_the_message_and_hold_a_cue(catalog, llm):
+    detector = ThemeDetector(llm, catalog)
+    # The model lists a theme for a message with no cue word for it.
+    llm.answers["themes"] = ["anxiety"]
+    assert await detector.detect("My manager keeps piling work on me") == set()
+    # The model "quotes" words the person never said.
+    llm.answers["themes"] = {"low_mood": "I feel hopeless", "anxiety": "", "themes": ["low_mood"]}
+    assert await detector.detect("I had pasta for dinner") == set()
+    # A real excerpt with a cue counts.
+    llm.answers["themes"] = {
+        "low_mood": "",
+        "anxiety": "can't stop worrying",
+        "themes": ["anxiety"],
+    }
+    assert await detector.detect("I can't stop worrying about money") == {"anxiety"}
+
+
+async def test_unsure_is_only_accepted_when_the_reply_sounds_unsure(llm):
+    assert await classify_yes_no(llm, "Are you safe?", "I don't know") is YesNo.UNSURE
+    assert llm.calls("answer") == 0  # exact phrase, no model call
+    llm.answers["answer"] = "unsure"
+    assert await classify_yes_no(llm, "Are you safe?", "I really couldn't tell you") is YesNo.UNSURE
+    assert await classify_yes_no(llm, "Are you safe?", "She died in March") is YesNo.UNCLEAR
+
+
 async def test_request_detection_only_asks_the_model_when_a_questionnaire_is_mentioned(
     catalog, llm
 ):

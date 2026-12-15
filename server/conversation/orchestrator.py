@@ -13,6 +13,7 @@ Each handler is an async generator of events: `Speak` (text to say aloud) and `U
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -24,15 +25,25 @@ from server.assessments.models import Catalog, Instrument
 from server.assessments.scoring import Result
 from server.config import Settings
 from server.conversation import prompts
-from server.conversation.speech import is_question, limit_sentences
+from server.conversation.guidance import turn_note
+from server.conversation.speech import is_question, is_stock_opening, limit_sentences
 from server.conversation.themes import OfferPolicy, ThemeDetector
 from server.conversation.yesno import YesNo, classify_yes_no, match_yes_no
 from server.llm import LLM, LLMError, Message
 from server.safety import scripts
 from server.safety.crisis import CrisisDetector, Risk
 from server.safety.resources import resources_payload
+from server.text import normalize
 
 log = logging.getLogger(__name__)
+
+# A message that asks the companion something. An offer of a questionnaire never lands on
+# such a turn: the person asked a question and gets an answer to it first.
+_ASKS_SOMETHING = re.compile(
+    r"\?|\b(what (should|can|do|would)|how (do|can|should) i|any (ideas|advice|suggestions|tips)|"
+    r"should i|can you|could you|do you (think|have|know)|are you|tell me)\b",
+    re.I,
+)
 
 
 class State(StrEnum):
@@ -87,6 +98,9 @@ class Orchestrator:
         self._last_check_in_turn: int | None = None
         self._last_urge_turn: int | None = None
         self._flagged_turns = 0
+        self._safety_asked_again = False
+        # First sentences of the model's recent replies, so it can be told not to reuse them.
+        self._openings: list[str] = []
         # Words from turns whose handling was cut short (the person kept talking).
         self._unhandled = ""
 
@@ -112,9 +126,16 @@ class Orchestrator:
         routine = self._is_routine_answer(text)
 
         in_assessment = self.state is State.ASSESSMENT
-        # Questionnaire wording as context makes the model over-read symptom answers.
+        # The classifier is not shown the companion's last line when that line was a
+        # questionnaire item (it makes the model over-read symptom answers) or one of the
+        # crisis protocol's own questions (the reply to those is read by the yes/no
+        # check, and with the question in view the model flags any reply at all).
+        # A short reply to a protocol question keeps the question: "sometimes" means
+        # nothing without it.
+        short = len(text.split()) <= 5
+        scripted_question = in_assessment or (self._crisis_step is not None and not short)
         assessment = await self._crisis.assess(
-            text, None if in_assessment else previous, use_classifier=not routine
+            text, None if scripted_question else previous, use_classifier=not routine
         )
         risk = assessment.risk
         if risk is not Risk.NONE:
@@ -157,9 +178,10 @@ class Orchestrator:
                 async for event in self._start_assessment(requested, scripts.REQUEST_ACCEPTED):
                     yield event
                 return
-            offer = self._policy.next_offer()
+            if not _ASKS_SOMETHING.search(text):
+                offer = self._policy.next_offer()
 
-        async for event in self._reply(offer_turn=offer is not None):
+        async for event in self._reply(text, offer_turn=offer is not None):
             yield event
 
         if offer is not None:
@@ -177,15 +199,18 @@ class Orchestrator:
         if not self.safety_mode:
             self._policy.observe(await self._themes.detect(text))
 
-    async def _reply(self, *, offer_turn: bool = False) -> AsyncIterator[Event]:
+    async def _reply(self, text: str, *, offer_turn: bool = False) -> AsyncIterator[Event]:
         """Stream the model's reply, sentence by sentence, kept short for speech.
 
         On an offer turn the scripted offer follows and ends with its own question, so
         the reply is held to two sentences and any question in it is dropped.
         """
         settings = self._settings
+        note = turn_note(text)
+        if note is not None:
+            log.info("Turn guidance: %s", note[0])
         stream = self._llm.stream(
-            self._messages(offer_turn=offer_turn),
+            self._messages(offer_turn=offer_turn, note=note[1] if note else None),
             max_tokens=settings.reply_max_tokens,
             temperature=settings.llm_temperature,
         )
@@ -193,20 +218,36 @@ class Orchestrator:
         # speech. If the person interrupts and this generator is dropped mid-reply, what
         # was already said is still in the history.
         entry: Message | None = None
+        # A first sentence that is a set phrase, or one the model has opened with before,
+        # is left out, so the same line is not heard turn after turn. It is kept in case
+        # it turns out to be the whole reply.
+        used = {normalize(opening) for opening in self._openings}
+        repeated: str | None = None
         try:
             limit = 2 if offer_turn else settings.reply_max_sentences
             async for sentence in limit_sentences(stream, limit):
                 if offer_turn and is_question(sentence):
                     continue
+                if (
+                    entry is None
+                    and repeated is None
+                    and (normalize(sentence) in used or is_stock_opening(sentence))
+                ):
+                    repeated = sentence
+                    continue
                 if entry is None:
                     entry = {"role": "assistant", "content": sentence.strip()}
                     self.history.append(entry)
+                    self._openings = [*self._openings[-3:], sentence.strip()]
                 else:
                     entry["content"] = f"{entry['content']} {sentence.strip()}"
                 yield Speak(sentence)
         except LLMError as exc:
             log.warning("Chat reply failed: %s", exc)
-        if entry is None and not offer_turn:
+        if entry is None and repeated is not None:
+            self.history.append({"role": "assistant", "content": repeated.strip()})
+            yield Speak(repeated)
+        elif entry is None and not offer_turn:
             yield self._script(scripts.LLM_FAILED)
 
     # --- Offer ---------------------------------------------------------------------
@@ -370,8 +411,7 @@ class Orchestrator:
         elif self.safety_mode:
             handler = self._safety_chat(text)
         elif step is CrisisStep.ASK_SAFETY:
-            safe = await classify_yes_no(self._llm, scripts.SAFE_QUESTION, text)
-            handler = self._safe_now() if safe is YesNo.YES else self._urge(text)
+            handler = await self._after_safety_question(text, risk)
         elif step is CrisisStep.CHECK_IN:
             handler = await self._after_check_in(text, risk)
         elif risk is Risk.CLEAR:
@@ -384,12 +424,47 @@ class Orchestrator:
     async def _after_check_in(self, text: str, risk: Risk) -> AsyncIterator[Event]:
         if risk >= Risk.CLEAR:
             return self._main_crisis_script()
-        answer = await classify_yes_no(self._llm, scripts.CHECK_IN_QUESTION, text)
-        if answer is YesNo.YES or (answer is YesNo.UNCLEAR and risk is Risk.POSSIBLE):
+        answer = await classify_yes_no(
+            self._llm, scripts.CHECK_IN_QUESTION, text, frequency_means_yes=True
+        )
+        # "I'm not sure" to this question is not a no. Neither is silence on it when the
+        # message itself still carries a hint.
+        if answer in (YesNo.YES, YesNo.UNSURE) or (
+            answer is YesNo.UNCLEAR and risk is Risk.POSSIBLE
+        ):
             return self._main_crisis_script()
         return self._back_to_chat(
             scripts.CHECK_IN_NO if answer is YesNo.NO else scripts.CHECK_IN_UNCLEAR
         )
+
+    async def _after_safety_question(self, text: str, risk: Risk) -> AsyncIterator[Event]:
+        """They were asked "are you safe right now?".
+
+        Yes: carry on in safety mode. No, or not sure: urge immediate help. If they did
+        not answer it at all, ask once more; after that, stay with them in safety mode
+        rather than treating talk about something else as an emergency.
+        """
+        answer = await classify_yes_no(self._llm, scripts.SAFE_QUESTION, text)
+        if answer is YesNo.YES:
+            return self._safe_now()
+        if answer is not YesNo.UNCLEAR or risk >= Risk.CLEAR:
+            return self._urge(text)
+        if not self._safety_asked_again:
+            self._safety_asked_again = True
+            return self._ask_safety_again()
+        return self._stay_in_safety_mode(text)
+
+    async def _ask_safety_again(self) -> AsyncIterator[Event]:
+        self._crisis_step = CrisisStep.ASK_SAFETY
+        yield self._set_state(State.CRISIS)
+        yield self._script(scripts.SAFE_AGAIN)
+
+    async def _stay_in_safety_mode(self, text: str) -> AsyncIterator[Event]:
+        self._enter_safety_mode()
+        yield self._set_state(State.CHAT)
+        async for event in self._chat_turn(text):
+            yield event
+        yield self._script(scripts.REMINDER)
 
     async def _check_in(self) -> AsyncIterator[Event]:
         self._crisis_step = CrisisStep.CHECK_IN
@@ -404,6 +479,7 @@ class Orchestrator:
 
     async def _main_crisis_script(self, prefix: str = "") -> AsyncIterator[Event]:
         self._crisis_step = CrisisStep.ASK_SAFETY
+        self._safety_asked_again = False
         self._policy.disable()
         yield self._set_state(State.CRISIS)
         yield UIEvent("crisis_resources", {"resources": resources_payload()})
@@ -474,13 +550,15 @@ class Orchestrator:
                 return message["content"]
         return None
 
-    def _messages(self, *, offer_turn: bool = False) -> list[Message]:
+    def _messages(self, *, offer_turn: bool = False, note: str | None = None) -> list[Message]:
         """System prompt plus recent history, with strictly alternating roles."""
         system = prompts.build_system_prompt(
             self._catalog.prompt_facts(),
             notes=self._notes if self.results else [prompts.NO_SCORE_NOTE, *self._notes],
             safety_mode=self.safety_mode,
             offer_turn=offer_turn,
+            used_openings=self._openings,
+            turn_note=note,
         )
         merged: list[Message] = []
         for message in self.history[-self._settings.history_max_messages :]:

@@ -45,6 +45,9 @@ class FakeLLM:
             value = value(messages)
         if value is None or isinstance(value, dict):
             return value
+        if key == "themes":
+            # Like the real model: quote the message for each theme, then list them.
+            return {**{theme: messages[-1]["content"] for theme in value}, "themes": value}
         if key == "risk":
             return {"evidence": "" if value == "none" else "their words", "risk": value}
         return {key: value}
