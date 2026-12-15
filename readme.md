@@ -19,7 +19,7 @@ text 988 in the US, or find a local helpline at https://findahelpline.com.
 ## How it works
 
 ```
-Browser (React)  ──WebRTC audio──▶  FastAPI server
+Browser (TypeScript) ─WebRTC audio─▶ FastAPI server
                                       │
                          Pipecat voice pipeline
            Silero VAD → faster-whisper → Orchestrator → Kokoro TTS
@@ -69,6 +69,11 @@ uv run python -m server.app    # then open http://localhost:7860 and talk
 Use `localhost`, not the machine's IP address: browsers only allow the microphone on
 localhost or HTTPS. The first start downloads the speech models (about 800 MB). Use
 headphones for now, so the companion does not hear its own voice.
+
+To work on the look of the web client without a microphone or a model, run
+`npm run dev` in `web/` and open `http://localhost:5173/?preview=item` (also `call`,
+`offer`, `result`, `ended`). Each shows that screen with sample content. The preview
+code is left out of the production build.
 
 There is also a text-only chat for testing without audio:
 
@@ -128,7 +133,7 @@ on it. The example sets are small and were labelled by the developers, not by cl
 | [server/safety/scripts.py](server/safety/scripts.py) | Every fixed line the companion says, including crisis responses |
 | [server/voice/](server/voice/) | The speech pipeline: Whisper, turn detection, Kokoro, and the bridge to the orchestrator |
 | [server/app.py](server/app.py) | Web server and WebRTC signalling |
-| [web/](web/) | Browser client |
+| [web/](web/) | Browser client: the voice orb, the transcript, and the questionnaire and result cards |
 | [evals/](evals/) | Labelled examples and runners that test the real model |
 
 Before any public use, the crisis wording in `scripts.py`, the phrase rules in

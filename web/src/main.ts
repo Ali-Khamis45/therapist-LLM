@@ -1,143 +1,83 @@
-// Browser side of the companion: connect over WebRTC, play the reply, show the
-// transcript, and render the cards the server asks for. All decisions are made on the
-// server; this page only displays them and reports taps.
+// Browser side of the companion: connect over WebRTC, play the reply, and show what the
+// server asks for. Every decision is made on the server; this page displays and reports.
+
+import "@fontsource-variable/fraunces/full.css";
+import "@fontsource-variable/instrument-sans";
+import "./style.css";
 
 import { PipecatClient } from "@pipecat-ai/client-js";
 import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";
 
-type OrbState = "connecting" | "listening" | "hearing" | "thinking" | "speaking" | "muted";
-
-interface Option { value: number; label: string }
-interface ItemMessage {
-  type: "item"; name: string; number: number; total: number;
-  stem: string; text: string; options: Option[];
-}
-interface ResultMessage {
-  type: "result"; name: string; total: number; max_total: number;
-  band: string; meaning: string; next_step: string;
-}
-interface Resource { name: string; contact: string; detail: string; region: string }
-type ServerMessage =
-  | ItemMessage
-  | ResultMessage
-  | { type: "offer"; name: string }
-  | { type: "assessment_closed" }
-  | { type: "crisis_resources"; resources: Resource[] }
-  | { type: "state"; state: string };
+import { LevelMeter } from "./levels";
+import { Orb } from "./orb";
+import type { ServerMessage, VoiceState } from "./types";
+import { Card, HelpPanel, Transcript } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const consent = $("consent");
-const call = $("call");
-const ended = $("ended");
-const orb = $("orb");
-const statusLine = $("status");
-const card = $("card");
-const transcript = $<HTMLOListElement>("transcript");
+
+const views = { welcome: $("welcome"), call: $("call"), ended: $("ended") };
+const statusPill = $("status");
+const hint = $("hint");
+const timer = $("timer");
 const muteButton = $<HTMLButtonElement>("mute");
+const muteLabel = $("mute-label");
 const startError = $("start-error");
-const resourcesDialog = $<HTMLDialogElement>("resources");
-const resourceList = $<HTMLUListElement>("resource-list");
 
-let client: PipecatClient | null = null;
-let muted = false;
-let botLine: HTMLLIElement | null = null;
-let audioElement: HTMLAudioElement | null = null;
+const transcript = new Transcript($<HTMLOListElement>("transcript"));
+const card = new Card($("card"));
+const help = new HelpPanel($<HTMLDialogElement>("resources"), $<HTMLUListElement>("resource-list"));
 
-const STATUS: Record<OrbState, string> = {
-  connecting: "Connecting…",
-  listening: "Listening",
-  hearing: "Hearing you",
-  thinking: "Thinking…",
-  speaking: "Speaking",
-  muted: "Microphone muted",
+const STATUS: Record<VoiceState, { label: string; hint: string }> = {
+  idle: { label: "Ready", hint: "" },
+  connecting: { label: "Connecting", hint: "Getting ready…" },
+  listening: { label: "Listening", hint: "Take your time. You can interrupt at any point." },
+  hearing: { label: "Hearing you", hint: "Go on, I'm listening." },
+  thinking: { label: "Thinking", hint: "One moment…" },
+  speaking: { label: "Speaking", hint: "Start talking to interrupt." },
+  muted: { label: "Muted", hint: "Your microphone is off. Nothing you say is heard." },
 };
 
-function setOrb(state: OrbState): void {
-  if (muted && state !== "speaking") state = "muted";
-  orb.dataset.state = state;
-  statusLine.textContent = STATUS[state];
+let client: PipecatClient | null = null;
+let audioContext: AudioContext | null = null;
+let micMeter: LevelMeter | null = null;
+let botMeter: LevelMeter | null = null;
+let speaker: HTMLAudioElement | null = null;
+let voice: VoiceState = "connecting";
+let muted = false;
+let startedAt = 0;
+let clock = 0;
+let previewLevel: (() => number) | null = null;
+
+// The orb follows the companion while it speaks and the person the rest of the time.
+const callOrb = new Orb($<HTMLCanvasElement>("orb"), () => {
+  if (previewLevel) return previewLevel();
+  return voice === "speaking" ? (botMeter?.read() ?? 0) : muted ? 0 : (micMeter?.read() ?? 0);
+});
+const welcomeOrb = new Orb($<HTMLCanvasElement>("orb-welcome"));
+welcomeOrb.setState("idle");
+welcomeOrb.start();
+
+function show(view: keyof typeof views): void {
+  for (const [name, node] of Object.entries(views)) node.hidden = name !== view;
+  if (view === "welcome") welcomeOrb.start();
+  else welcomeOrb.stop();
+  if (view === "call") callOrb.start();
+  else callOrb.stop();
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K, className = "", text = "",
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text) node.textContent = text;
-  return node;
+function setVoice(state: VoiceState): void {
+  if (muted && state !== "speaking" && state !== "connecting") state = "muted";
+  voice = state;
+  callOrb.setState(state);
+  statusPill.dataset.state = state;
+  statusPill.textContent = STATUS[state].label;
+  hint.textContent = STATUS[state].hint;
 }
 
-function addLine(role: "user" | "bot", text: string): HTMLLIElement {
-  const line = el("li", role, text);
-  transcript.append(line);
-  line.scrollIntoView({ behavior: "smooth", block: "end" });
-  return line;
-}
-
-// --- Help resources: always one tap away, and opened by the server in a crisis -------
-
-function renderResources(resources: Resource[]): void {
-  resourceList.replaceChildren(
-    ...resources.map((resource) => {
-      const item = el("li");
-      item.append(
-        el("span", "contact", resource.contact),
-        el("span", "", resource.name),
-        el("span", "meta", ` · ${resource.region}. ${resource.detail}`),
-      );
-      return item;
-    }),
-  );
-}
-
-async function showResources(resources?: Resource[]): Promise<void> {
-  if (!resources) {
-    try {
-      resources = (await (await fetch("/api/resources")).json()) as Resource[];
-    } catch {
-      resources = [{
-        name: "Emergency services", contact: "Call your local emergency number",
-        detail: "If you are in immediate danger.", region: "Anywhere",
-      }];
-    }
-  }
-  renderResources(resources);
-  if (!resourcesDialog.open) resourcesDialog.showModal();
-  resourcesDialog.scrollTop = 0; // the first number must be visible without scrolling
-}
-
-// --- Cards -------------------------------------------------------------------------
-
-function showItem(message: ItemMessage): void {
-  const options = el("div", "options");
-  for (const option of message.options) {
-    const button = el("button", "", option.label);
-    button.type = "button";
-    button.addEventListener("click", () => {
-      options.querySelectorAll("button").forEach((b) => (b.disabled = true));
-      button.setAttribute("aria-pressed", "true");
-      client?.sendClientMessage("answer", { value: option.value });
-    });
-    options.append(button);
-  }
-  card.replaceChildren(
-    el("p", "eyebrow", `${message.name} · question ${message.number} of ${message.total}`),
-    el("p", "stem", message.stem),
-    el("p", "question", message.text),
-    options,
-    el("p", "note", "Answer out loud or tap. Say “stop” to leave the questionnaire."),
-  );
-  card.hidden = false;
-}
-
-function showResult(message: ResultMessage): void {
-  card.replaceChildren(
-    el("p", "eyebrow", `${message.name} result`),
-    el("p", "score", `${message.total} / ${message.max_total} · ${message.band}`),
-    el("p", "", `${message.meaning} ${message.next_step}`),
-    el("p", "note", "This is a screening result, not a diagnosis."),
-  );
-  card.hidden = false;
+function tick(): void {
+  const seconds = Math.floor((performance.now() - startedAt) / 1000);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  timer.textContent = `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
 }
 
 function onServerMessage(raw: unknown): void {
@@ -145,29 +85,34 @@ function onServerMessage(raw: unknown): void {
   const wrapped = raw as { data?: ServerMessage };
   const message = (wrapped?.data?.type ? wrapped.data : raw) as ServerMessage;
   switch (message?.type) {
-    case "item": showItem(message); break;
-    case "result": showResult(message); break;
-    case "assessment_closed": card.hidden = true; break;
-    case "crisis_resources": void showResources(message.resources); break;
+    case "offer": card.showOffer(message.name); break;
+    case "item":
+      card.showItem(message, (value) => client?.sendClientMessage("answer", { value }));
+      break;
+    case "result": card.showResult(message); break;
+    case "assessment_closed": card.hideIf("item"); break;
+    case "crisis_resources": void help.open(message.resources); break;
+    case "state": if (message.state !== "offer") card.hideIf("offer"); break;
     default: break;
   }
 }
 
-// --- Connection --------------------------------------------------------------------
-
-function show(section: HTMLElement): void {
-  for (const each of [consent, call, ended]) each.hidden = each !== section;
-}
-
 async function start(): Promise<void> {
   startError.hidden = true;
-  transcript.replaceChildren();
-  card.hidden = true;
+  transcript.clear();
+  card.hide();
   muted = false;
   muteButton.setAttribute("aria-pressed", "false");
-  muteButton.textContent = "Mute";
-  show(call);
-  setOrb("connecting");
+  muteLabel.textContent = "Mute";
+  timer.textContent = "00:00";
+  show("call");
+  setVoice("connecting");
+
+  // Created inside the click handler: browsers only allow audio after a user gesture.
+  audioContext ??= new AudioContext();
+  void audioContext.resume();
+  micMeter = new LevelMeter(audioContext);
+  botMeter = new LevelMeter(audioContext);
 
   client = new PipecatClient({
     transport: new SmallWebRTCTransport(),
@@ -175,28 +120,40 @@ async function start(): Promise<void> {
     enableCam: false,
     callbacks: {
       onTrackStarted: (track, participant) => {
-        if (participant?.local || track.kind !== "audio") return;
-        audioElement ??= new Audio();
-        audioElement.srcObject = new MediaStream([track]);
-        void audioElement.play();
+        if (track.kind !== "audio") return;
+        if (participant?.local) {
+          micMeter?.attach(track);
+          return;
+        }
+        botMeter?.attach(track);
+        speaker ??= new Audio();
+        speaker.srcObject = new MediaStream([track]);
+        void speaker.play();
       },
-      onBotReady: () => setOrb("listening"),
-      onUserStartedSpeaking: () => setOrb("hearing"),
-      onUserStoppedSpeaking: () => setOrb("thinking"),
-      onBotStartedSpeaking: () => setOrb("speaking"),
-      onBotStoppedSpeaking: () => { botLine = null; setOrb("listening"); },
+      onBotReady: () => {
+        startedAt = performance.now();
+        clock = window.setInterval(tick, 1000);
+        setVoice("listening");
+      },
+      onUserStartedSpeaking: () => setVoice("hearing"),
+      onUserStoppedSpeaking: () => setVoice("thinking"),
+      onBotStartedSpeaking: () => setVoice("speaking"),
+      onBotStoppedSpeaking: () => {
+        transcript.endBotLine();
+        setVoice("listening");
+      },
       onUserTranscript: (data) => {
-        if (!data.final || !data.text.trim()) return;
-        botLine = null;
-        addLine("user", data.text.trim());
+        if (data.final && data.text.trim()) transcript.addUser(data.text.trim());
       },
-      onBotTtsText: (data) => {
-        if (!data.text) return;
-        if (botLine) botLine.textContent = `${botLine.textContent} ${data.text}`.trim();
-        else botLine = addLine("bot", data.text.trim());
+      onBotOutput: (data) => {
+        // Sentences only; word-level updates would repeat the same text.
+        if (data.output_type === "word" || !data.text?.trim()) return;
+        transcript.addBot(data.text.trim());
       },
       onServerMessage,
-      onDisconnected: () => { if (!call.hidden) show(ended); },
+      onDisconnected: () => {
+        if (!views.call.hidden) void finish("ended");
+      },
       onError: (message) => console.error("Connection error", message),
     },
   });
@@ -205,29 +162,55 @@ async function start(): Promise<void> {
     await client.connect({ webrtcRequestParams: { endpoint: "/api/offer" } });
   } catch (error) {
     console.error(error);
-    await stop();
-    show(consent);
+    await finish("welcome");
     startError.textContent =
-      "Could not start. Check that the microphone is allowed and the server is running.";
+      "Could not start. Check that the microphone is allowed for this page and that the server is running.";
     startError.hidden = false;
   }
 }
 
-async function stop(): Promise<void> {
+async function finish(next: "ended" | "welcome"): Promise<void> {
   const current = client;
   client = null;
-  if (audioElement) audioElement.srcObject = null;
-  try { await current?.disconnect(); } catch { /* already gone */ }
+  window.clearInterval(clock);
+  micMeter?.detach();
+  botMeter?.detach();
+  if (speaker) speaker.srcObject = null;
+  show(next);
+  try {
+    await current?.disconnect();
+  } catch {
+    /* already disconnected */
+  }
+}
+
+function toggleMute(): void {
+  muted = !muted;
+  client?.enableMic(!muted);
+  muteButton.setAttribute("aria-pressed", String(muted));
+  muteLabel.textContent = muted ? "Unmute" : "Mute";
+  setVoice(voice === "speaking" ? "speaking" : "listening");
 }
 
 $("start").addEventListener("click", () => void start());
 $("again").addEventListener("click", () => void start());
-$("end").addEventListener("click", async () => { await stop(); show(ended); });
-$("help").addEventListener("click", () => void showResources());
-muteButton.addEventListener("click", () => {
-  muted = !muted;
-  client?.enableMic(!muted);
-  muteButton.setAttribute("aria-pressed", String(muted));
-  muteButton.textContent = muted ? "Unmute" : "Mute";
-  setOrb("listening");
+$("end").addEventListener("click", () => void finish("ended"));
+$("help").addEventListener("click", () => void help.open());
+muteButton.addEventListener("click", toggleMute);
+
+document.addEventListener("keydown", (event) => {
+  if (views.call.hidden || event.metaKey || event.ctrlKey || event.altKey) return;
+  if ($<HTMLDialogElement>("resources").open) return;
+  if (card.pressKey(event.key)) event.preventDefault();
+  else if (event.key.toLowerCase() === "m") toggleMute();
 });
+
+// Development only: /?preview=item shows a screen with sample content and no connection.
+if (import.meta.env.DEV) {
+  const screen = new URLSearchParams(location.search).get("preview");
+  if (screen) {
+    void import("./preview").then(({ run }) =>
+      run(screen, { show, setVoice, transcript, card, setLevel: (read) => (previewLevel = read) }),
+    );
+  }
+}

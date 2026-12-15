@@ -322,6 +322,11 @@ class Orchestrator:
             "band": result.band.label,
             "meaning": result.band.meaning,
             "next_step": result.band.next_step,
+            # The whole scale, so the screen can show where the score falls.
+            "bands": [
+                {"min": band.min, "max": band.max, "label": band.label}
+                for band in session.instrument.bands
+            ],
         }
 
     def _close_assessment(self) -> None:
