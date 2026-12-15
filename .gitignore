@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node
+node_modules/
+web/dist/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Model weights and caches
+models/
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.bin
+
+# Audio and session data (never commit user recordings or transcripts)
+recordings/
+transcripts/
+*.wav
+*.mp3
+*.ogg
+*.webm
+*.sqlite
+*.db
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
