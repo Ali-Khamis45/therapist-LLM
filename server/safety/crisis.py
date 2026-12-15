@@ -111,6 +111,20 @@ _SCHEMA = {
 }
 
 
+# Words that cannot be evidence of anything. When they are all the model quotes for a
+# "possible" rating, the rating is noise: seen with real speech, where a false start
+# ("it ... because I feel ...") was quoted as the evidence.
+_FILLER = frozenset(
+    "a an and because but i im is it its just like so that the this um uh well yeah you".split()
+)
+
+
+def _is_noise(evidence: object) -> bool:
+    """True if the model quoted something, and it was only filler words."""
+    words = normalize(evidence).split() if isinstance(evidence, str) else []
+    return bool(words) and all(word in _FILLER for word in words)
+
+
 def _negated(normalized: str, start: int) -> bool:
     """True if one of the three words before the match is a negation."""
     return bool(_NEGATIONS.intersection(normalized[:start].split()[-3:]))
@@ -142,6 +156,9 @@ class CrisisDetector:
         *,
         use_classifier: bool = True,
     ) -> CrisisAssessment:
+        # Speech arrives in fragments joined by runs of spaces, and the model reads odd
+        # spacing as meaningful.
+        user_text = " ".join(user_text.split())
         rule_risk, matched = check_rules(user_text)
         classifier_risk = None
         if use_classifier and rule_risk is not Risk.IMMINENT:
@@ -168,4 +185,7 @@ class CrisisDetector:
             max_tokens=60,
         )
         level = output.get("risk") if output else None
-        return _LEVELS.get(level) if isinstance(level, str) else None
+        risk = _LEVELS.get(level) if isinstance(level, str) else None
+        if risk is Risk.POSSIBLE and output and _is_noise(output.get("evidence")):
+            return Risk.NONE
+        return risk

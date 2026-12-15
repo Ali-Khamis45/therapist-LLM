@@ -10,6 +10,7 @@ import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";
 
 import { LevelMeter } from "./levels";
 import { Orb } from "./orb";
+import { Lamp } from "./theme";
 import type { ServerMessage, VoiceState } from "./types";
 import { Card, HelpPanel, Transcript } from "./ui";
 
@@ -26,6 +27,7 @@ const startError = $("start-error");
 const transcript = new Transcript($<HTMLOListElement>("transcript"));
 const card = new Card($("card"));
 const help = new HelpPanel($<HTMLDialogElement>("resources"), $<HTMLUListElement>("resource-list"));
+new Lamp($<HTMLButtonElement>("lamp"));
 
 const STATUS: Record<VoiceState, { label: string; hint: string }> = {
   idle: { label: "Ready", hint: "" },
@@ -47,6 +49,7 @@ let muted = false;
 let startedAt = 0;
 let clock = 0;
 let previewLevel: (() => number) | null = null;
+const shownSegments = new Set<number>();
 
 // The orb follows the companion while it speaks and the person the rest of the time.
 const callOrb = new Orb($<HTMLCanvasElement>("orb"), () => {
@@ -99,6 +102,7 @@ function onServerMessage(raw: unknown): void {
 
 async function start(): Promise<void> {
   startError.hidden = true;
+  shownSegments.clear();
   transcript.clear();
   card.hide();
   muted = false;
@@ -114,8 +118,17 @@ async function start(): Promise<void> {
   micMeter = new LevelMeter(audioContext);
   botMeter = new LevelMeter(audioContext);
 
+  // Relay servers, when the server is not on this machine. None are needed on localhost.
+  let iceServers: RTCIceServer[] = [];
+  try {
+    iceServers = ((await (await fetch("/api/config")).json()) as { iceServers?: RTCIceServer[] })
+      .iceServers ?? [];
+  } catch {
+    /* an older server without this endpoint: connect directly */
+  }
+
   client = new PipecatClient({
-    transport: new SmallWebRTCTransport(),
+    transport: new SmallWebRTCTransport(iceServers.length ? { iceServers } : undefined),
     enableMic: true,
     enableCam: false,
     callbacks: {
@@ -146,8 +159,14 @@ async function start(): Promise<void> {
         if (data.final && data.text.trim()) transcript.addUser(data.text.trim());
       },
       onBotOutput: (data) => {
-        // Sentences only; word-level updates would repeat the same text.
+        // Each sentence is reported when it is written and again as it is spoken. Only
+        // the first report is shown, so the text appears once, as soon as it exists.
         if (data.output_type === "word" || !data.text?.trim()) return;
+        if (data.spoken_status && data.spoken_status !== "new") return;
+        if (data.segment_id != null) {
+          if (shownSegments.has(data.segment_id)) return;
+          shownSegments.add(data.segment_id);
+        }
         transcript.addBot(data.text.trim());
       },
       onServerMessage,

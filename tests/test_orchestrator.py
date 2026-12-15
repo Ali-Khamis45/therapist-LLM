@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from server.config import Settings
 from server.conversation import prompts
 from server.conversation.guidance import turn_note
 from server.conversation.orchestrator import Orchestrator, Speak, State, UIEvent
@@ -515,6 +516,36 @@ async def test_turn_guidance_is_the_last_thing_in_the_prompt(orch, llm):
     assert system_prompt(llm).rstrip().endswith(turn_note("Do you think I have depression?")[1])
     await say(orch, "Work has been busy and my boss is away this week.")
     assert "This turn only" not in system_prompt(llm)
+
+
+# --- Reply started while the safety check is still running ----------------------------
+
+
+@pytest.fixture
+def early_orch(llm, catalog):
+    return Orchestrator(llm, catalog, Settings(parallel_safety_check=True))
+
+
+async def test_early_reply_is_spoken_once_the_check_has_passed(early_orch, llm):
+    events = await say(early_orch, "Work has been stressful.")
+    assert spoken(events) == llm.reply
+    assert len(llm.stream_calls) == 1  # the early reply is the reply; it is not asked twice
+    assert early_orch.history[-1] == {"role": "assistant", "content": llm.reply}
+
+
+async def test_early_reply_is_thrown_away_when_the_check_finds_a_risk(early_orch, llm):
+    llm.answers["risk"] = "possible"  # the phrase rules see nothing; only the model does
+    events = await say(early_orch, "Everything just feels grey.")
+
+    assert spoken(events) == scripts.CHECK_IN
+    assert llm.reply not in " ".join(message["content"] for message in early_orch.history)
+
+
+async def test_no_early_reply_when_the_turn_may_change_course(early_orch, llm, catalog):
+    llm.answers["request"] = "phq9"
+    events = await say(early_orch, "Can I take the depression test?")
+    assert early_orch.state is State.ASSESSMENT and llm.stream_calls == []
+    assert catalog.get("phq9").items[0].text in spoken(events)
 
 
 async def test_model_is_told_when_no_score_exists(orch, llm):

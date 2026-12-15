@@ -1,4 +1,6 @@
 # Item wording, stem and response options are the published PHQ-9 text. Do not paraphrase.
+# Checked word for word against the official PHQ-9 form and the instruction manual on
+# phqscreeners.com on 2026-12-15: stem, items, response options, and the score bands.
 # `meaning` and `next_step` are this app's own spoken explanations and need clinical review.
 id: phq9
 name: PHQ-9

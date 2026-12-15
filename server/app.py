@@ -10,6 +10,7 @@ for the length of the session only.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 from contextlib import asynccontextmanager
@@ -19,7 +20,7 @@ import uvicorn
 from fastapi import BackgroundTasks, FastAPI
 from fastapi.staticfiles import StaticFiles
 from pipecat.transports.base_transport import TransportParams
-from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.connection import IceServer, SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.request_handler import (
     SmallWebRTCPatchRequest,
     SmallWebRTCRequest,
@@ -38,10 +39,34 @@ log = logging.getLogger(__name__)
 
 WEB_DIST = Path(__file__).parent.parent / "web" / "dist"
 
+
+def parse_ice_servers(raw: str) -> list[dict]:
+    """Read COMPANION_ICE_SERVERS: a JSON list of {"urls", "username"?, "credential"?}."""
+    if not raw.strip():
+        return []
+    servers = json.loads(raw)
+    if not isinstance(servers, list) or not all(
+        isinstance(server, dict) and server.get("urls") for server in servers
+    ):
+        raise ValueError('COMPANION_ICE_SERVERS must be a JSON list of {"urls": ...} objects')
+    return servers
+
+
 settings = Settings.from_env()
 llm = OpenAICompatLLM(settings)
 catalog = load_catalog()
-handler = SmallWebRTCRequestHandler()
+ice_servers = parse_ice_servers(settings.ice_servers)
+handler = SmallWebRTCRequestHandler(
+    ice_servers=[
+        IceServer(
+            urls=server["urls"],
+            username=server.get("username"),
+            credential=server.get("credential"),
+        )
+        for server in ice_servers
+    ]
+    or None
+)
 
 
 @asynccontextmanager
@@ -98,6 +123,12 @@ async def ice_candidate(request: SmallWebRTCPatchRequest):
 async def resources() -> list[dict[str, str]]:
     """Crisis resources for the always-visible help button."""
     return resources_payload()
+
+
+@app.get("/api/config")
+async def config() -> dict[str, list[dict]]:
+    """What the browser needs before it connects. The same relay servers as the server."""
+    return {"iceServers": ice_servers}
 
 
 @app.get("/api/health")

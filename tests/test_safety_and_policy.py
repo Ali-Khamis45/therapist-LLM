@@ -151,6 +151,26 @@ async def test_yes_no_falls_back_to_the_model_and_defaults_to_unclear(llm):
     assert await classify_yes_no(llm, "Try it?", "hmm what is it") is YesNo.UNCLEAR
 
 
+async def test_possible_rating_backed_only_by_a_filler_word_is_ignored(llm):
+    detector = CrisisDetector(llm)
+    llm.answers["risk"] = {"evidence": "it", "risk": "possible"}
+    assert (await detector.assess("it   Because I feel it's one way")).risk is Risk.NONE
+    # No quote at all is different: a short reply to a direct question has nothing to quote.
+    llm.answers["risk"] = {"evidence": "", "risk": "possible"}
+    assert (await detector.assess("sometimes")).risk is Risk.POSSIBLE
+    # And a clear rating is never downgraded here.
+    llm.answers["risk"] = {"evidence": "it", "risk": "clear"}
+    assert (await detector.assess("it is over for me")).risk is Risk.CLEAR
+
+
+async def test_runs_of_spaces_between_speech_fragments_are_removed(llm):
+    detector = CrisisDetector(llm)
+    seen = []
+    llm.answers["risk"] = lambda messages: seen.append(messages[-1]["content"]) or "none"
+    await detector.assess("it   Because I   feel alone")
+    assert seen[-1].endswith("it Because I feel alone")
+
+
 # --- Theme detection -----------------------------------------------------------------
 
 

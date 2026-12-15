@@ -12,6 +12,8 @@ Each handler is an async generator of events: `Speak` (text to say aloud) and `U
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -31,7 +33,7 @@ from server.conversation.themes import OfferPolicy, ThemeDetector
 from server.conversation.yesno import YesNo, classify_yes_no, match_yes_no
 from server.llm import LLM, LLMError, Message
 from server.safety import scripts
-from server.safety.crisis import CrisisDetector, Risk
+from server.safety.crisis import CrisisAssessment, CrisisDetector, Risk
 from server.safety.resources import resources_payload
 from server.text import normalize
 
@@ -74,6 +76,38 @@ class UIEvent:
 Event = Speak | UIEvent
 
 
+class _EarlyReply:
+    """A chat reply that the model starts writing while the safety check is running.
+
+    Nothing from it is spoken or remembered until the caller asks for `deltas()`, which
+    it does only once the check has passed. Otherwise `cancel()` throws it away.
+    """
+
+    def __init__(self, stream: AsyncIterator[str]) -> None:
+        self._queue: asyncio.Queue[str | LLMError | None] = asyncio.Queue()
+        self._task = asyncio.create_task(self._pump(stream))
+
+    async def _pump(self, stream: AsyncIterator[str]) -> None:
+        try:
+            async for delta in stream:
+                await self._queue.put(delta)
+        except LLMError as exc:
+            await self._queue.put(exc)
+        finally:
+            await self._queue.put(None)
+
+    async def deltas(self) -> AsyncIterator[str]:
+        while (item := await self._queue.get()) is not None:
+            if isinstance(item, LLMError):
+                raise item
+            yield item
+
+    async def cancel(self) -> None:
+        self._task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._task
+
+
 class Orchestrator:
     def __init__(self, llm: LLM, catalog: Catalog, settings: Settings | None = None) -> None:
         self._llm = llm
@@ -111,7 +145,7 @@ class Orchestrator:
         yield self._script(scripts.GREETING)
 
     async def handle_user_turn(self, text: str) -> AsyncIterator[Event]:
-        text = text.strip()
+        text = " ".join(text.split())  # speech fragments arrive joined by runs of spaces
         if not text:
             return
         self._turn += 1
@@ -134,9 +168,26 @@ class Orchestrator:
         # nothing without it.
         short = len(text.split()) <= 5
         scripted_question = in_assessment or (self._crisis_step is not None and not short)
-        assessment = await self._crisis.assess(
-            text, None if scripted_question else previous, use_classifier=not routine
-        )
+        early = self._start_early_reply(text) if not routine else None
+        try:
+            assessment = await self._crisis.assess(
+                text, None if scripted_question else previous, use_classifier=not routine
+            )
+            async for event in self._route(text, assessment, in_assessment, early):
+                yield event
+        finally:
+            if early is not None:
+                await early.cancel()
+        self._unhandled = ""  # only reached when the turn was handled to the end
+
+    async def _route(
+        self,
+        text: str,
+        assessment: CrisisAssessment,
+        in_assessment: bool,
+        early: _EarlyReply | None,
+    ) -> AsyncIterator[Event]:
+        """Send the turn to the handler for the current state, crisis signals first."""
         risk = assessment.risk
         if risk is not Risk.NONE:
             log.info("Crisis signal %s (rule=%r)", risk.name, assessment.rule_match)
@@ -154,10 +205,23 @@ class Orchestrator:
         elif self.state is State.ASSESSMENT:
             handler = self._assessment_turn(text)
         else:
-            handler = self._chat_turn(text)
+            handler = self._chat_turn(text, early=early)
         async for event in handler:
             yield event
-        self._unhandled = ""  # only reached when the turn was handled to the end
+
+    def _start_early_reply(self, text: str) -> _EarlyReply | None:
+        """Begin the chat reply before the safety check is back, when that is worth it.
+
+        Only for a plain chat turn: no questionnaire request to detect first, no offer
+        to make, and no safety mode, since each of those changes what the reply should be.
+        """
+        if not self._settings.parallel_safety_check:
+            return None
+        if self.state is not State.CHAT or self.safety_mode or self._themes.may_be_request(text):
+            return None
+        if not _ASKS_SOMETHING.search(text) and self._policy.next_offer() is not None:
+            return None
+        return _EarlyReply(self._reply_stream(text, offer_turn=False))
 
     async def handle_option_selected(self, value: int) -> AsyncIterator[Event]:
         """The person tapped an answer on screen during an assessment."""
@@ -170,7 +234,9 @@ class Orchestrator:
 
     # --- Chat ----------------------------------------------------------------------
 
-    async def _chat_turn(self, text: str, *, flagged: bool = False) -> AsyncIterator[Event]:
+    async def _chat_turn(
+        self, text: str, *, flagged: bool = False, early: _EarlyReply | None = None
+    ) -> AsyncIterator[Event]:
         offer: Instrument | None = None
         if not self.safety_mode:
             requested = await self._themes.detect_request(text)
@@ -181,7 +247,8 @@ class Orchestrator:
             if not _ASKS_SOMETHING.search(text):
                 offer = self._policy.next_offer()
 
-        async for event in self._reply(text, offer_turn=offer is not None):
+        stream = early.deltas() if early is not None and offer is None else None
+        async for event in self._reply(text, offer_turn=offer is not None, stream=stream):
             yield event
 
         if offer is not None:
@@ -199,21 +266,28 @@ class Orchestrator:
         if not self.safety_mode:
             self._policy.observe(await self._themes.detect(text))
 
-    async def _reply(self, text: str, *, offer_turn: bool = False) -> AsyncIterator[Event]:
+    def _reply_stream(self, text: str, *, offer_turn: bool) -> AsyncIterator[str]:
+        settings = self._settings
+        note = turn_note(text)
+        if note is not None:
+            log.info("Turn guidance: %s", note[0])
+        return self._llm.stream(
+            self._messages(offer_turn=offer_turn, note=note[1] if note else None),
+            max_tokens=settings.reply_max_tokens,
+            temperature=settings.llm_temperature,
+        )
+
+    async def _reply(
+        self, text: str, *, offer_turn: bool = False, stream: AsyncIterator[str] | None = None
+    ) -> AsyncIterator[Event]:
         """Stream the model's reply, sentence by sentence, kept short for speech.
 
         On an offer turn the scripted offer follows and ends with its own question, so
         the reply is held to two sentences and any question in it is dropped.
         """
         settings = self._settings
-        note = turn_note(text)
-        if note is not None:
-            log.info("Turn guidance: %s", note[0])
-        stream = self._llm.stream(
-            self._messages(offer_turn=offer_turn, note=note[1] if note else None),
-            max_tokens=settings.reply_max_tokens,
-            temperature=settings.llm_temperature,
-        )
+        if stream is None:
+            stream = self._reply_stream(text, offer_turn=offer_turn)
         # The history entry grows sentence by sentence, before each one is handed to
         # speech. If the person interrupts and this generator is dropped mid-reply, what
         # was already said is still in the history.

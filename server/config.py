@@ -20,6 +20,11 @@ class Settings:
     #   Ollama:  {"reasoning_effort": "none"}
     #   vLLM:    {"chat_template_kwargs": {"enable_thinking": false}}
     llm_extra_body: str = ""
+    # Start writing the reply while the safety check is still running, and hold it back
+    # until the check has passed. Saves the length of the check on every chat turn, but
+    # only on a server that really runs two requests at once (vLLM, or Ollama with
+    # OLLAMA_NUM_PARALLEL=2). With one request at a time it makes things slower.
+    parallel_safety_check: bool = False
     reply_max_tokens: int = 200
     reply_max_sentences: int = 4  # spoken replies stay short
 
@@ -33,6 +38,11 @@ class Settings:
     # Web server.
     host: str = "localhost"
     port: int = 7860
+    # STUN/TURN servers for the audio connection, as a JSON list in the browser's own
+    # format: [{"urls": "stun:stun.l.google.com:19302"},
+    #          {"urls": "turn:host:3478", "username": "...", "credential": "..."}]
+    # Not needed on localhost. Needed as soon as the server is on another machine.
+    ice_servers: str = ""
 
     # How many recent messages the chat model sees.
     history_max_messages: int = 24
@@ -53,6 +63,10 @@ class Settings:
         overrides = {}
         for field in fields(cls):
             raw = os.environ.get(ENV_PREFIX + field.name.upper())
-            if raw is not None:
+            if raw is None:
+                continue
+            if isinstance(field.default, bool):
+                overrides[field.name] = raw.strip().lower() in ("1", "true", "yes", "on")
+            else:
                 overrides[field.name] = type(field.default)(raw)
         return cls(**overrides)

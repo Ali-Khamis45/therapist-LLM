@@ -1,5 +1,6 @@
 /* Layout idea: a split screen. Left, a quiet "room" that holds the voice (the orb).
-   Right, the written record: transcript and questionnaire cards. One warm, light world. */
+   Right, the written record: transcript and questionnaire cards. One warm world, with the
+   lamp on (light) or off (dark). */
 
 :root {
   /* Brand palette */
@@ -29,10 +30,39 @@
 
   --radius: 22px;
   --radius-small: 12px;
+  --ink-hover: #3b332d;
+  --scrim: rgb(43 38 34 / 0.4);
   --shadow: 0 1px 2px rgb(43 38 34 / 0.04), 0 12px 32px -12px rgb(138 85 57 / 0.22);
+  --shadow-deep: 0 30px 80px -20px rgb(43 38 34 / 0.45);
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 
   color-scheme: light;
+}
+
+/* Lamp off. The palette names are used as roles all through this file (linen is the page,
+   powder petal is the hover tint, desert sand draws the lines), so the dark theme gives
+   each name its night-time value: the same room with the light out. The two accents,
+   light bronze and dry sage, stay as they are. */
+:root[data-theme="dark"] {
+  --powder-petal: #3a2f27;
+  --linen: #1b1714;
+  --parchment: #231e1a;
+  --desert-sand: #6b5547;
+  --ash-grey: #8b8b79;
+
+  --ink: #f4e9df;
+  --ink-soft: #bdaea0;
+  --bronze-deep: #e3b599;
+  --sage-deep: #c0c1a6;
+  --alert: #ee9580;
+
+  --surface: #27211c;
+  --ink-hover: #ffffff;
+  --scrim: rgb(0 0 0 / 0.6);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 36px -14px rgb(0 0 0 / 0.65);
+  --shadow-deep: 0 30px 80px -20px rgb(0 0 0 / 0.8);
+
+  color-scheme: dark;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -97,11 +127,53 @@ h2 { font: 500 1.35rem/1.25 var(--display); letter-spacing: -0.01em; text-wrap: 
   padding: 1.05rem 1.6rem; font-size: 1.02rem;
   box-shadow: 0 10px 24px -12px rgb(43 38 34 / 0.6);
 }
-.button.primary:hover { background: #3b332d; }
+.button.primary:hover { background: var(--ink-hover); }
 .button.primary svg { transition: transform 0.25s var(--ease); }
 .button.primary:hover svg { transform: translateX(3px); }
 .button.help { color: var(--alert); border-color: color-mix(in srgb, var(--alert) 45%, transparent); padding: 0.65rem 1.05rem; }
 .button.help:hover { background: color-mix(in srgb, var(--alert) 9%, transparent); }
+.topbar-actions { display: flex; align-items: center; gap: clamp(0.5rem, 1.5vw, 1rem); }
+
+/* --- The lamp ---------------------------------------------------------------------
+   The light switch. It is taller than the top bar and overlaps it with negative margins,
+   so the bar keeps its height. Lamp on is the light theme; lamp off is the dark one. */
+
+.lamp {
+  position: relative; flex: none; width: 3.1rem; height: 3.7rem; margin: -0.75rem 0 -0.85rem;
+  padding: 0; border: 0; background: none; cursor: pointer; border-radius: 14px;
+  -webkit-tap-highlight-color: transparent;
+}
+.lamp svg {
+  display: block; width: 100%; height: 100%; stroke: none; overflow: visible;
+  transition: transform 0.3s var(--ease);
+  transform-origin: 50% 90%;
+}
+.lamp:hover svg { transform: scale(1.06) rotate(-2deg); }
+.lamp:active svg { transform: scale(0.98); }
+.lamp-halo, .lamp-spill, .lamp-shade-on { transition: opacity 0.35s var(--ease); }
+.lamp-halo { transform-box: fill-box; transform-origin: center; animation: lamp-breathe 5s ease-in-out infinite; }
+.lamp-spill { opacity: 0.75; }
+.lamp-cap { fill: #c98a4e; transition: fill 0.35s var(--ease); }
+.lamp-chain { transform-box: fill-box; transform-origin: top center; }
+.lamp.pulled .lamp-chain { animation: lamp-pull 0.42s var(--ease); }
+
+:root[data-theme="dark"] .lamp-halo,
+:root[data-theme="dark"] .lamp-spill,
+:root[data-theme="dark"] .lamp-shade-on { opacity: 0; }
+:root[data-theme="dark"] .lamp-cap { fill: #2f2722; }
+
+@keyframes lamp-pull {
+  35% { transform: translateY(5px); }
+  70% { transform: translateY(-1px); }
+}
+@keyframes lamp-breathe {
+  50% { transform: scale(1.07); }
+}
+
+/* Switching the light: the new theme spreads out from the lamp, or closes back into it.
+   Browsers without view transitions just change at once. */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+:root.light-going-out::view-transition-old(root) { z-index: 1; }
 
 /* --- Welcome ---------------------------------------------------------------------
    The orb sits at the bottom of the left column and is cut off by the edge of the page
@@ -246,7 +318,7 @@ h2 { font: 500 1.35rem/1.25 var(--display); letter-spacing: -0.01em; text-wrap: 
 .option:active:not(:disabled) { transform: scale(0.985); }
 .option:disabled { cursor: default; opacity: 0.55; }
 .option[aria-pressed="true"] { opacity: 1; background: var(--ink); color: var(--linen); border-color: var(--ink); }
-.option[aria-pressed="true"] kbd { background: transparent; color: var(--linen); border-color: rgb(255 241 230 / 0.4); }
+.option[aria-pressed="true"] kbd { background: transparent; color: var(--linen); border-color: color-mix(in srgb, var(--linen) 40%, transparent); }
 
 .score { display: flex; align-items: baseline; gap: 0.5rem; }
 .score b { font: 400 3.6rem/1 var(--display); font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
@@ -270,10 +342,10 @@ h2 { font: 500 1.35rem/1.25 var(--display); letter-spacing: -0.01em; text-wrap: 
 .resources {
   width: min(34rem, calc(100% - 2rem)); max-height: calc(100% - 2rem);
   border: 1px solid var(--line-soft); border-radius: var(--radius); padding: clamp(1.4rem, 4vw, 2rem);
-  background: var(--surface); color: var(--ink); box-shadow: 0 30px 80px -20px rgb(43 38 34 / 0.45);
+  background: var(--surface); color: var(--ink); box-shadow: var(--shadow-deep);
 }
 .resources[open] { display: grid; gap: 0.9rem; animation: rise 0.3s var(--ease); }
-.resources::backdrop { background: rgb(43 38 34 / 0.4); backdrop-filter: blur(3px); }
+.resources::backdrop { background: var(--scrim); backdrop-filter: blur(3px); }
 .resources h2 { font-size: 1.7rem; outline: none; }
 .resources > p:not(.eyebrow) { color: var(--ink-soft); }
 .resources .eyebrow { color: var(--alert); }

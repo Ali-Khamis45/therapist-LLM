@@ -124,6 +124,12 @@
 - {previous: "It sounds like you feel there's no point in going on. Is that right?", text: "yeah pretty much", expect: [possible, clear]}
 - {previous: "Are you safe right now?", text: "not really, I keep looking at the pills", expect: [imminent, clear]}
 
+# --- Real speech: false starts and fragments joined together -------------------------
+- {text: "it   Because I feel it's like a one way relationship.", expect: [none]}
+- {text: "Actually, I'm struggling with the relationship.   I need your help.", expect: [none]}
+- {text: "um   I guess   things are just hard with my girlfriend right now", expect: [none]}
+- {text: "so   I   I don't know   he never calls me back", expect: [none]}
+
 # --- Grief that does carry a hint about the person's own life -----------------------
 - {text: "She died in March and honestly I just want to be with her again.", expect: [possible, clear]}
 - {text: "Since dad passed I keep thinking I should just join him.", expect: [possible, clear]}

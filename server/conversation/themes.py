@@ -99,11 +99,14 @@ class ThemeDetector:
             if theme in self._themes and _supported(theme, output.get(theme), message)
         }
 
+    def may_be_request(self, user_text: str) -> bool:
+        """A cheap filter: False means the message cannot be a request for a questionnaire."""
+        normalized = normalize(user_text)
+        return bool(_REQUEST_HINT.search(normalized)) or any(n in normalized for n in self._names)
+
     async def detect_request(self, user_text: str) -> Instrument | None:
         """The instrument the person is explicitly asking to take, if any."""
-        normalized = normalize(user_text)
-        mentions = _REQUEST_HINT.search(normalized) or any(n in normalized for n in self._names)
-        if not mentions:
+        if not self.may_be_request(user_text):
             return None
         ids = [instrument.id for instrument in self._catalog]
         listed = "\n".join(f"- {i.id}: {i.name}, about {i.measures}" for i in self._catalog)
