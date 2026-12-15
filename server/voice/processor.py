@@ -34,6 +34,18 @@ class StartConversationFrame(DataFrame):
     """Queued once the browser has connected: speak the greeting."""
 
 
+@dataclass
+class OptionSelectedFrame(DataFrame):
+    """A tapped answer, queued behind whatever turn is still being worked on."""
+
+    value: int
+    number: int | None = None
+
+
+def _whole_number(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def last_user_text(messages: list[dict]) -> str:
     """The text of the turn that just ended, or "" if the last message is not the user's."""
     if not messages or messages[-1].get("role") != "user":
@@ -66,11 +78,35 @@ class ConversationProcessor(FrameProcessor):
                 log.info("User: %s", text)
                 await self._deliver(self._orchestrator.handle_user_turn(text))
         elif isinstance(frame, RTVIClientMessageFrame) and frame.type == ANSWER_MESSAGE:
-            value = (frame.data or {}).get("value")
-            if isinstance(value, int) and not isinstance(value, bool):
-                await self._deliver(self._orchestrator.handle_option_selected(value))
+            await self._option_tapped(frame.data)
+        elif isinstance(frame, OptionSelectedFrame):
+            await self._deliver(
+                self._orchestrator.handle_option_selected(frame.value, frame.number)
+            )
         else:
             await self.push_frame(frame, direction)
+
+    async def _option_tapped(self, data: object) -> None:
+        """A tap arrives out of band, ahead of everything queued. Handle it in two steps.
+
+        First, at once: stop whatever is being read out (the rest of the question, the
+        list of options), the same way speech stops when the person starts talking.
+        Second, in the normal queue: record the answer and ask the next question. Going
+        through the queue keeps a tap and a spoken answer from being worked on at the same
+        time, and lets the person interrupt what follows.
+
+        A tap the Orchestrator would not accept (wrong moment, unknown option, a question
+        that was already answered) is dropped without interrupting anything.
+        """
+        if not isinstance(data, dict):
+            return
+        value, number = data.get("value"), data.get("number")
+        if not _whole_number(value) or not (number is None or _whole_number(number)):
+            return
+        if not self._orchestrator.accepts_option(value, number):
+            return
+        await self.broadcast_interruption()
+        await self.queue_frame(OptionSelectedFrame(value=value, number=number))
 
     async def _deliver(self, events: AsyncIterator[Event]) -> None:
         """Speak and show what the Orchestrator produces.

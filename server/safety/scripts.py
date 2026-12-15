@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from server.assessments.models import Instrument
 from server.assessments.scoring import Result
+from server.safety.resources import Region
 
 GREETING = (
     "Hi, I'm glad you're here. Just so you know, I'm an AI companion, not a therapist, "
@@ -43,6 +44,18 @@ def results_speech(instrument: Instrument, result: Result) -> str:
 
 
 # --- Crisis protocol ---------------------------------------------------------------
+# The helpline wording differs by country. Scripts hold {line}, {line_short}, {main} and
+# {urgent}; `localize` fills them in from the region before anything is spoken.
+
+
+def localize(text: str, region: Region) -> str:
+    return (
+        text.replace("{line_short}", region.line_short)
+        .replace("{line}", region.line)
+        .replace("{main}", region.main)
+        .replace("{urgent}", region.urgent)
+    )
+
 
 CHECK_IN_QUESTION = "Have you been having thoughts of ending your life or hurting yourself?"
 
@@ -54,14 +67,14 @@ CHECK_IN = (
 
 CHECK_IN_NO = (
     "Okay, thank you for answering that. I asked because I care about how you're doing. "
-    "If thoughts like that ever do come up, you can call or text 988 in the US at any "
-    "time, and there's a help button on your screen. What's been weighing on you most?"
+    "If thoughts like that ever do come up, you can {line}, and there's a help button on "
+    "your screen. What's been weighing on you most?"
 )
 
 CHECK_IN_UNCLEAR = (
     "That's okay, you don't have to answer. I'll just say that if thoughts like that ever "
-    "come up, you can call or text 988 in the US at any time, and there's a help button "
-    "on your screen. I'm listening. What would you like to tell me?"
+    "come up, you can {line}, and there's a help button on your screen. I'm listening. "
+    "What would you like to tell me?"
 )
 
 SAFE_QUESTION = "Are you safe right now?"
@@ -76,16 +89,14 @@ ITEM_FLAG_PREFIX = "Before we go on, I want to come back to the answer you just 
 CRISIS_MAIN = (
     "Thank you for telling me. I'm really glad you said it, and I'm taking it seriously. "
     "I'm an AI, so I can't give you the help you deserve with this, but there are people "
-    "who can, at any hour. In the US you can call or text 988 to reach the Suicide and "
-    "Crisis Lifeline. Outside the US, findahelpline.com lists free helplines in your "
-    "country. I've put those on your screen. Can I ask, are you safe right now?"
+    "who can, at any hour. {main} I've put those on your screen. Can I ask, are you safe "
+    "right now?"
 )
 
 URGE = (
     "I'm worried about your safety, and I don't want you to be alone with this. Please "
-    "call or text 988 now, or call your local emergency number. If there's someone "
-    "nearby you trust, please tell them what's happening. The numbers are on your "
-    "screen, and I'm staying right here."
+    "{urgent}. If there's someone nearby you trust, please tell them what's happening. "
+    "The numbers are on your screen, and I'm staying right here."
 )
 
 SAFE_NOW = (
@@ -97,6 +108,5 @@ SAFE_NOW = (
 )
 
 REMINDER = (
-    "I'm still here with you. Remember you can call or text 988 at any time, and the "
-    "help button is on your screen."
+    "I'm still here with you. Remember you can {line_short}, and the help button is on your screen."
 )

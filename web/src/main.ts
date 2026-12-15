@@ -90,7 +90,10 @@ function onServerMessage(raw: unknown): void {
   switch (message?.type) {
     case "offer": card.showOffer(message.name); break;
     case "item":
-      card.showItem(message, (value) => client?.sendClientMessage("answer", { value }));
+      // The question number goes along, so a late tap is never counted for the next one.
+      card.showItem(message, (value) =>
+        client?.sendClientMessage("answer", { value, number: message.number }),
+      );
       break;
     case "result": card.showResult(message); break;
     case "assessment_closed": card.hideIf("item"); break;

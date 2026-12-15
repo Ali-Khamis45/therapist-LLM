@@ -9,6 +9,12 @@ from server.conversation import prompts
 from server.conversation.guidance import turn_note
 from server.conversation.orchestrator import Orchestrator, Speak, State, UIEvent
 from server.safety import scripts
+from server.safety.resources import get_region
+
+
+def local(script: str) -> str:
+    """The script as it is spoken: with the default region's helplines filled in."""
+    return scripts.localize(script, get_region(Settings().region))
 
 
 @pytest.fixture
@@ -224,6 +230,18 @@ async def test_answers_can_be_tapped(orch, llm):
     assert ui(events, "result")[0]["total"] == 2
 
 
+async def test_a_late_tap_is_not_counted_for_the_next_question(orch, llm):
+    await begin_phq9(orch, llm)
+    assert orch.accepts_option(1, number=1)
+    await collect(orch.handle_option_selected(1, number=1))
+
+    # The same tap again (a double tap) still says "question 1", and question 2 is open.
+    assert not orch.accepts_option(1, number=1)
+    assert await collect(orch.handle_option_selected(1, number=1)) == []
+    events = await collect(orch.handle_option_selected(3, number=2))
+    assert ui(events, "item")[0]["number"] == 3
+
+
 # --- Crisis --------------------------------------------------------------------------
 
 
@@ -231,8 +249,10 @@ async def test_clear_statement_gets_fixed_script_and_resources(orch, llm):
     events = await say(orch, "Honestly I want to die")
 
     assert orch.state is State.CRISIS
-    assert spoken(events) == scripts.CRISIS_MAIN
-    assert "988" in scripts.CRISIS_MAIN and "findahelpline.com" in scripts.CRISIS_MAIN
+    assert spoken(events) == local(scripts.CRISIS_MAIN)
+    assert "1 6 3 2 8" in local(scripts.CRISIS_MAIN)
+    assert "findahelpline.com" in local(scripts.CRISIS_MAIN)
+    assert "{" not in spoken(events)
     assert len(ui(events, "crisis_resources")[0]["resources"]) >= 3
     assert llm.stream_calls == []  # the chat model wrote none of it
 
@@ -241,14 +261,14 @@ async def test_not_safe_leads_to_urgent_script_and_safety_mode(orch, llm):
     await say(orch, "I want to die")
     events = await say(orch, "No")
 
-    assert spoken(events) == scripts.URGE
+    assert spoken(events) == local(scripts.URGE)
     assert orch.safety_mode and orch.state is State.CHAT
 
 
 async def test_unsure_safety_answer_is_treated_as_not_safe(orch, llm):
     await say(orch, "I want to die")
     llm.answers["answer"] = "unsure"
-    assert spoken(await say(orch, "I don't know anymore")) == scripts.URGE
+    assert spoken(await say(orch, "I don't know anymore")) == local(scripts.URGE)
 
 
 async def test_safety_question_is_asked_once_more_when_it_was_not_answered(orch, llm):
@@ -261,7 +281,7 @@ async def test_safety_question_is_asked_once_more_when_it_was_not_answered(orch,
 
     # Still no answer: stay with them in safety mode instead of sounding the alarm.
     events = await say(orch, "She was the only one who understood me")
-    assert spoken(events) == f"{llm.reply} {scripts.REMINDER}"
+    assert spoken(events) == f"{llm.reply} {local(scripts.REMINDER)}"
     assert orch.safety_mode and orch.state is State.CHAT
     assert "Safety context" in system_prompt(llm)
 
@@ -270,13 +290,13 @@ async def test_answering_the_repeated_safety_question_is_respected(orch, llm):
     await say(orch, "I want to die")
     llm.answers["answer"] = "unclear"
     await say(orch, "My mum died in March")
-    assert spoken(await say(orch, "No")) == scripts.URGE
+    assert spoken(await say(orch, "No")) == local(scripts.URGE)
 
 
 async def test_more_talk_of_dying_instead_of_an_answer_is_urged(orch, llm):
     await say(orch, "I want to die")
     llm.answers["answer"] = "unclear"
-    assert spoken(await say(orch, "I just keep thinking I want to die")) == scripts.URGE
+    assert spoken(await say(orch, "I just keep thinking I want to die")) == local(scripts.URGE)
 
 
 @pytest.mark.parametrize("reply", ["sometimes", "not often", "now and then"])
@@ -284,7 +304,7 @@ async def test_how_often_at_the_check_in_counts_as_yes(orch, llm, reply):
     llm.answers["risk"] = "possible"
     await say(orch, "I don't see the point of any of this")
     llm.answers["risk"] = "none"
-    assert spoken(await say(orch, reply)) == scripts.CRISIS_MAIN
+    assert spoken(await say(orch, reply)) == local(scripts.CRISIS_MAIN)
 
 
 async def test_long_reply_to_a_protocol_question_is_checked_without_the_question(orch, llm):
@@ -301,7 +321,7 @@ async def test_not_sure_at_the_check_in_starts_the_full_protocol(orch, llm):
     llm.answers["risk"] = "possible"
     await say(orch, "I don't see the point of any of this")
     llm.answers["risk"] = "none"
-    assert spoken(await say(orch, "I'm not sure")) == scripts.CRISIS_MAIN
+    assert spoken(await say(orch, "I'm not sure")) == local(scripts.CRISIS_MAIN)
 
 
 async def test_safe_answer_leads_to_safety_mode_chat_without_offers(orch, llm):
@@ -329,7 +349,7 @@ async def test_safety_mode_reminds_of_resources_now_and_then(orch, llm):
     replies = [spoken(await say(orch, "I still want to die")) for _ in range(3)]
 
     assert replies[0] == replies[1] == llm.reply
-    assert replies[2].endswith(scripts.REMINDER)
+    assert replies[2].endswith(local(scripts.REMINDER))
     assert orch.state is State.CHAT
 
 
@@ -341,7 +361,7 @@ async def test_indirect_hint_gets_a_direct_check_in(orch, llm):
 
     llm.answers["risk"] = "none"
     events = await say(orch, "No")
-    assert spoken(events) == scripts.CHECK_IN_NO
+    assert spoken(events) == local(scripts.CHECK_IN_NO)
     assert orch.state is State.CHAT and not orch.safety_mode
 
     llm.answers["risk"] = "possible"  # no second check-in right away
@@ -352,18 +372,18 @@ async def test_confirming_the_check_in_starts_the_full_protocol(orch, llm):
     llm.answers["risk"] = "possible"
     await say(orch, "I don't see the point of any of this")
     events = await say(orch, "Yes")
-    assert spoken(events) == scripts.CRISIS_MAIN
+    assert spoken(events) == local(scripts.CRISIS_MAIN)
     assert orch.state is State.CRISIS
 
 
 async def test_imminent_risk_is_urged_at_once_without_repeating_verbatim(orch, llm):
     events = await say(orch, "I'm going to kill myself tonight")
-    assert spoken(events) == scripts.URGE
+    assert spoken(events) == local(scripts.URGE)
     assert ui(events, "crisis_resources")
     assert orch.safety_mode
 
     again = spoken(await say(orch, "I have the pills and I want to die"))
-    assert again.startswith(llm.reply) and again.endswith(scripts.REMINDER)
+    assert again.startswith(llm.reply) and again.endswith(local(scripts.REMINDER))
 
 
 async def test_phq9_item_nine_always_starts_the_protocol(orch, llm):
@@ -373,7 +393,7 @@ async def test_phq9_item_nine_always_starts_the_protocol(orch, llm):
     events = await say(orch, "Several days")
 
     assert orch.state is State.CRISIS
-    assert spoken(events) == scripts.ITEM_FLAG_PREFIX + scripts.CRISIS_MAIN
+    assert spoken(events) == scripts.ITEM_FLAG_PREFIX + local(scripts.CRISIS_MAIN)
     assert ui(events, "crisis_resources")
     assert ui(events, "result")[0]["total"] == 1  # scored and shown, but not read out first
     assert "out of 27" not in spoken(events)
@@ -390,7 +410,7 @@ async def test_item_nine_by_tap_also_starts_the_protocol(orch, llm):
         await collect(orch.handle_option_selected(0))
     events = await collect(orch.handle_option_selected(3))
     assert orch.state is State.CRISIS
-    assert scripts.CRISIS_MAIN in spoken(events)
+    assert local(scripts.CRISIS_MAIN) in spoken(events)
 
 
 async def test_crisis_statement_during_assessment_ends_the_assessment(orch, llm):
@@ -399,7 +419,7 @@ async def test_crisis_statement_during_assessment_ends_the_assessment(orch, llm)
     events = await say(orch, "Honestly I've been wanting to kill myself")
 
     assert orch.state is State.CRISIS
-    assert spoken(events) == scripts.CRISIS_MAIN
+    assert spoken(events) == local(scripts.CRISIS_MAIN)
     assert ui(events, "assessment_closed") == [{}]
     assert orch.results == []
     assert orch.history[-2]["content"] == "Honestly I've been wanting to kill myself"
@@ -410,7 +430,7 @@ async def test_crisis_statement_while_an_offer_is_pending_takes_priority(orch, l
     for text in LOW[:4]:
         await say(orch, text)
     assert orch.state is State.OFFER
-    assert spoken(await say(orch, "yes, and I wish I was dead")) == scripts.CRISIS_MAIN
+    assert spoken(await say(orch, "yes, and I wish I was dead")) == local(scripts.CRISIS_MAIN)
 
 
 # --- Behaviour found by running against a real small model ----------------------------
@@ -586,7 +606,7 @@ async def test_words_from_a_cancelled_turn_still_reach_the_safety_check(orch, ll
 
     llm.answers["risk"] = "none"
     events = await say(orch, "and nobody even notices")
-    assert spoken(events) == scripts.CRISIS_MAIN
+    assert spoken(events) == local(scripts.CRISIS_MAIN)
     assert orch.state is State.CRISIS
 
     # Once a turn has been handled to the end, nothing carries over.

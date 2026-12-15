@@ -290,3 +290,23 @@ def test_disabled_policy_never_offers(catalog):
         policy.observe({"low_mood"})
     policy.disable()
     assert policy.next_offer() is None
+
+
+def test_helpline_numbers_are_read_digit_by_digit():
+    """The voice reads "16328" as a quantity unless the digits are spaced out."""
+    from server.safety import scripts
+    from server.safety.resources import REGIONS
+
+    for region in REGIONS.values():
+        assert region.numbers, region.code
+        for number in region.numbers:
+            spaced = " ".join(number)
+            assert region.speakable(f"You can call {number}.") == f"You can call {spaced}."
+            # Longer numbers and years that merely contain the digits are left alone.
+            assert region.speakable(f"In {number}5 or 7{number}") == f"In {number}5 or 7{number}"
+        for name in ("CHECK_IN_NO", "CHECK_IN_UNCLEAR", "CRISIS_MAIN", "URGE", "REMINDER"):
+            spoken = scripts.localize(getattr(scripts, name), region)
+            assert "{" not in spoken
+            assert not any(
+                number in spoken.replace("findahelpline.com", "") for number in region.numbers
+            ), (region.code, name)

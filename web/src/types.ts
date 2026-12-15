@@ -34,6 +34,7 @@ export interface ResultMessage {
   meaning: string;
   next_step: string;
   bands?: Band[];
+  higher_is_better?: boolean;
 }
 
 export interface Resource {

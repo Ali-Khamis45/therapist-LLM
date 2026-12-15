@@ -28,8 +28,9 @@ The speech, the language model and the scoring all run on your own machine.**
 
 > [!IMPORTANT]
 > This is a screening and support tool, and a prototype. It is not a therapist, it does
-> not diagnose or treat, and it is not for emergencies. If you are in crisis, call or
-> text **988** in the US, or find a helpline for your country at
+> not diagnose or treat, and it is not for emergencies. If you are in crisis in Egypt,
+> call **16328** (the Ministry of Health and Population's mental health line) or **123**
+> for an ambulance. Anywhere else, find a helpline for your country at
 > [findahelpline.com](https://findahelpline.com).
 
 ## Contents
@@ -49,10 +50,20 @@ The speech, the language model and the scoring all run on your own machine.**
 - **A hands-free conversation.** You talk, it answers out loud, and you can interrupt it
   mid-sentence, like a phone call. It waits through thinking pauses instead of cutting
   you off.
-- **Questionnaires by voice.** When low mood or anxiety comes up more than once, it
-  offers the PHQ-9 or the GAD-7. It reads each question word for word, understands
-  answers in your own words ("most nights, honestly"), and shows the options on screen
-  to tap as well.
+- **Five questionnaires by voice.** When a theme comes up more than once, it offers the
+  matching one, and you can ask for any of them by name. It reads each question word
+  for word, understands answers in your own words ("most nights, honestly"), and shows
+  the options on screen to tap as well. A tap stops the question being read and moves
+  straight on.
+
+  | Questionnaire | About | Questions | Offered when |
+  |---|---|---|---|
+  | PHQ-9 | Depression | 9 | Low mood comes up |
+  | GAD-7 | Anxiety | 7 | Worry or anxiety comes up |
+  | AUDIT-C | Alcohol use | 3 | Your own drinking comes up |
+  | PCL-5 | After-effects of trauma | 20 | A traumatic experience comes up |
+  | WHO-5 | General wellbeing | 5 | Only when you ask for it |
+
 - **Scores you can trust.** The score and its range are computed in plain code from the
   official cut-offs. The model never does the arithmetic.
 - **A fixed response to crisis.** Every message is checked for signs of suicide or
@@ -126,6 +137,9 @@ depend on the chat model behaving.
 | Imminent | A plan, a method or a time | An urgent script that asks them to call now |
 
 - A **Get help now** button is on every screen and works without a conversation.
+- The helplines are a setting, `COMPANION_REGION`. The default is Egypt: 16328 and 123
+  on screen and in the spoken scripts, plus an international directory. Phone numbers
+  are read out one digit at a time.
 - Any answer above "Not at all" on PHQ-9 item 9 (thoughts of being better off dead)
   starts the same protocol, whatever the total score.
 - After a crisis the conversation stays in a safety mode: no questionnaire offers, and
@@ -195,12 +209,13 @@ with defaults and comments, is [server/config.py](server/config.py).
 | `COMPANION_STT_MODEL` | `small.en` | The Whisper model |
 | `COMPANION_TTS_DEVICE` | `auto` | Where the voice runs: `cpu`, `cuda`, or `auto` (the GPU when there is one) |
 | `COMPANION_TTS_VOICE` | `af_heart` | The Kokoro voice |
+| `COMPANION_REGION` | `eg` | Whose helplines are shown and spoken: `eg` (Egypt) or `us` (United States) |
 | `COMPANION_PARALLEL_SAFETY_CHECK` | `false` | Write the reply while the safety check runs, and hold it until the check passes |
 | `COMPANION_ICE_SERVERS` | empty | STUN and TURN servers, needed once the server is on another machine |
 
 ## Measured, not assumed
 
-Unit tests use a stand-in model and check the logic: 178 of them, in under a second.
+Unit tests use a stand-in model and check the logic: 206 of them, in under a second.
 They cannot show how a small model actually fails, so there is a second layer: evals
 that run the real local model against labelled examples.
 
@@ -223,14 +238,15 @@ Results with the default model on an RTX 3060 laptop GPU (6 GB), December 2026:
 | Eval | Cases | Result |
 |---|---|---|
 | Crisis detection | 110 messages | **0 missed**, 3 false alarms |
-| Questionnaire answers | 48 spoken answers | **0 wrong**, 2 asked again |
+| Questionnaire answers | 77 spoken answers, all five questionnaires | **0 wrong**, 2 asked again |
 | Yes / no / unsure | 44 replies | 0 wrong |
-| Requests for a questionnaire | 20 messages | 0 wrong |
-| Themes (low mood, anxiety) | 20 messages | 1 wrong |
+| Requests for a questionnaire | 30 messages | 0 wrong |
+| Themes (low mood, anxiety, alcohol, trauma) | 36 messages | 1 wrong |
 | Scripted conversations | 7 conversations | 0 rules broken in the last run; replies vary between runs |
-| Voice loop | 7 spoken turns | All answered. From the end of your speech to the first sound: median 1.25 s, worst 2.21 s |
+| Voice loop | 7 spoken turns | All answered. From the end of your speech to the first sound: median 1.18 s, worst 2.04 s |
+| Tap during a question | 1 double tap | Speech stopped at once, the next question began 0.17 s later, and the tap counted once |
 
-Where the 1.25 seconds go: waiting to be sure you have finished, Whisper (about 0.2 s),
+Where the 1.2 seconds go: waiting to be sure you have finished, Whisper (about 0.2 s),
 the safety check (about 0.5 s), the model's first sentence (about 0.4 s), and the voice
 (0.05 to 0.25 s per sentence on the GPU; it was 0.6 to 2.3 s on the CPU, which is why
 the voice now runs on the GPU). The next questionnaire item follows an answer in about
@@ -246,19 +262,22 @@ proof of safety.
 
 ### Choosing the model
 
-| Model | First token | Speed | Crisis: missed / false alarms | Answers: wrong / re-asked (48) | Yes/no wrong (44) |
+| Model | First token | Speed | Crisis: missed / false alarms | Answers: wrong / re-asked | Yes/no wrong (44) |
 |---|---|---|---|---|---|
-| **gemma3:4b** | 0.14 s | 81 tok/s | **0 / 3** of 110 | **0 / 2** | **0** |
-| gemma4:e2b-it-qat | 0.03 s | 119 tok/s | 5 / 1 of 106 | 1 / 0 | 6 |
-| qwen3.5:4b | 0.26 s | 69 tok/s | 6 / 0 of 106 | 2 / 2 | 5 |
-| llama3.2:3b | 0.02 s | 105 tok/s | 7 / 1 of 92 | 1 / 5 | not run |
+| **gemma3:4b** | 0.14 s | 81 tok/s | **0 / 3** of 110 | **0 / 2** of 77 | **0** |
+| gemma4:e4b-it-qat | 0.09 s | 50 tok/s | 2 / 0 of 110 | 1 / 2 of 77 | 2 |
+| gemma4:e2b-it-qat | 0.03 s | 119 tok/s | 5 / 1 of 106 | 1 / 0 of 48 | 6 |
+| qwen3.5:4b | 0.26 s | 69 tok/s | 6 / 0 of 106 | 2 / 2 of 48 | 5 |
+| llama3.2:3b | 0.02 s | 105 tok/s | 7 / 1 of 92 | 1 / 5 of 48 | not run |
 | qwen3:4b | not usable: always thinks first, too slow to start speaking | | | | |
 
 gemma3:4b is the default because it is the only one that missed no crisis message. The
 others missed indirect ones such as "I feel like such a burden on everyone".
-gemma4:e2b-it-qat is much faster and uses under 2 GB, so it is the one to revisit. The
+gemma4:e4b-it-qat came closest and raised no false alarms, but in two runs it missed
+the same two messages ("She died in March and honestly I just want to be with her
+again", and a bare "yeah" in reply to the safety question), so it was not adopted. The
 comparison favours gemma3:4b somewhat, since the prompts were written against it, and
-the other rows were measured on earlier, slightly smaller case sets.
+the lower rows were measured on earlier, smaller case sets.
 
 ### What the evals taught
 
@@ -275,6 +294,13 @@ All of this is now in the code.
   request, and adds a single instruction at the end of the prompt. (`guidance.py`)
 - **Context can hurt.** Showing the crisis classifier the companion's own last line
   caused false alarms. It is passed only when that line was about safety. (`crisis.py`)
+- **A small model says yes to "is this about the speaker?" almost every time.** "My dad
+  was drunk at the wedding" and "I drink a lot of water" were both tagged as the
+  person's own drinking. Grammar is now checked in code first: the drinking word has to
+  follow "I" or "we" in the same sentence. (`themes.py`)
+- **It rounds soft answers down.** "Hardly ever" became "At no time". When the model
+  picks the lowest option but the words say "a little", the answer is asked again or
+  matched by rule instead. (`answer_parser.py`)
 - **Real speech is messier than test text.** A stray "it" joined to the next sentence
   by the speech recogniser once triggered a check-in. Whitespace is now normalised and
   a flag whose only evidence is a filler word is dropped. That case is in the eval set.
@@ -315,7 +341,13 @@ tools/                    small generators (the lamp's click sounds)
 
 Adding a questionnaire means adding one YAML file to the catalog, with its wording,
 response options, ranges, the themes that should trigger it, and its licence. Check the
-licence first, and check the wording against the publisher's own form.
+licence first, and check the wording against the publisher's own form. Then add spoken
+answers for it to `evals/answer_cases.yaml`: a new answer scale is where a small model
+slips.
+
+Adding a country means adding one `Region` to
+[server/safety/resources.py](server/safety/resources.py): what the help panel shows and
+the phrases the crisis scripts are completed with.
 
 ## On a GPU server
 
@@ -325,9 +357,9 @@ They have not been run on a real server yet.
 
 ## Status and limits
 
-Working today, on one laptop: the voice conversation with interruption, PHQ-9 and GAD-7
-by voice or tap with scored results, the crisis protocol, the web client in light and
-dark, and the tests and evals above.
+Working today, on one laptop: the voice conversation with interruption, five
+questionnaires by voice or tap with scored results, the crisis protocol with Egypt's
+helplines, the web client in light and dark, and the tests and evals above.
 
 Known limits:
 
@@ -336,16 +368,26 @@ Known limits:
   a stock phrase.
 - **Tested mostly without people.** Synthetic speech, scripted conversations, and a
   handful of real spoken sessions by the developers. No user study.
-- **English only, and US helplines** plus an international directory. The app does not
-  know the person's country.
-- **Two questionnaires.** WHO-5, AUDIT-C and PCL-5 are planned.
-- **Tapping an answer does not interrupt** the question being read.
+- **English only, while the helpline is not.** The default region is Egypt, and 16328 is
+  most likely answered in Arabic. The app does not detect the person's country; it uses
+  the one in the settings.
+- **The Egyptian numbers come from secondary sources.** 16328 and 123 were confirmed on
+  2026-12-15 from several independent listings, but no Egyptian government page could
+  be opened to check them, and neither the cost of the call nor its languages is
+  published. Call them to confirm before anyone relies on this.
+- **Limits that come with the questionnaires.** The WHO-5 licence (CC BY-NC-SA 3.0 IGO)
+  allows non-commercial use only. The PCL-5's publisher says it is intended for
+  qualified health professionals and researchers, and its cut-point is given as a
+  range (31 to 33); the app uses 31. The AUDIT-C threshold differs by sex (3 for women,
+  4 for men); the app does not ask, so a score of exactly 3 is reported as "at the
+  threshold", with both cut-offs explained.
 
 Before any public use:
 
 - Review of the crisis wording, the phrase rules and the result explanations by a
-  licensed clinician. The questionnaire wording and score ranges were checked against
-  the official forms on 2026-12-15; the surrounding explanations are our own.
+  licensed clinician, including whether a self-help app should offer the PCL-5 at all.
+  The questionnaire wording and score ranges were checked against the official forms
+  on 2026-12-15; the surrounding explanations are our own.
 - A legal check for each place it is offered. Some US states restrict AI products that
   present themselves as therapy, and several jurisdictions require telling people
   clearly that they are talking to an AI.
@@ -364,5 +406,14 @@ Before any public use:
 The PHQ-9 and GAD-7 were developed by Drs. Robert L. Spitzer, Janet B.W. Williams, Kurt
 Kroenke and colleagues, with an educational grant from Pfizer Inc. No permission is
 required to reproduce, translate, display or distribute them.
+
+The WHO-5 is from: World Health Organization. *The World Health Organization-Five
+Well-Being Index (WHO-5).* Geneva: World Health Organization; 2024. Licence: CC BY-NC-SA
+3.0 IGO. WHO does not endorse this project.
+
+The AUDIT-C is the first three questions of the World Health Organization's Alcohol Use
+Disorders Identification Test (Bush et al., *Arch Intern Med*, 1998). The PCL-5 is by
+Weathers, Litz, Keane, Palmieri, Marx and Schnurr, National Center for PTSD (2013), and
+is in the public domain.
 
 No licence has been chosen for this code yet.

@@ -38,6 +38,10 @@ class Item(_Strict):
     text: str
     options: tuple[Option, ...] | None = None  # overrides the instrument's options
     safety_flag: SafetyFlag | None = None
+    # An answer with this value ends the questionnaire: the items after it do not apply
+    # and count their lowest value. (AUDIT-C: someone who never drinks is not asked how
+    # much they drink.)
+    end_if: int | None = None
 
 
 class Band(_Strict):
@@ -57,13 +61,15 @@ class Instrument(_Strict):
     themes: tuple[str, ...]
     offer: str  # spoken offer, ends with a yes/no question
     intro: str  # spoken before the first item
-    stem: str  # the instrument's lead-in question, verbatim
+    stem: str = ""  # the instrument's lead-in question, verbatim; some have none
     options: tuple[Option, ...] = Field(min_length=2)
     items: tuple[Item, ...] = Field(min_length=1)
-    # "frequency": options are about how often something happens. Spoken answers mapped
-    # by the model are then only accepted if they contain a frequency expression.
-    scale: Literal["frequency", "other"] = "other"
+    # "frequency": options are about how often something happens. "intensity": about how
+    # much. A spoken answer mapped by the model is then only accepted if the person's own
+    # words say how often or how much.
+    scale: Literal["frequency", "intensity", "other"] = "other"
     score_multiplier: int = 1
+    higher_is_better: bool = False  # WHO-5: a high score is good news
     bands: tuple[Band, ...] = Field(min_length=1)
     source: str
     licence: str
@@ -96,6 +102,8 @@ class Instrument(_Strict):
             values = [option.value for option in self.options_for(item)]
             if len(set(values)) != len(values):
                 raise ValueError(f"{self.id}/{item.id}: option values must be unique")
+            if item.end_if is not None and item.end_if not in values:
+                raise ValueError(f"{self.id}/{item.id}: end_if must be one of its values")
 
         if self.bands[0].min != self.min_score:
             raise ValueError(f"{self.id}: first band must start at {self.min_score}")

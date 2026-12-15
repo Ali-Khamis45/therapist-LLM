@@ -7,7 +7,7 @@ from server.assessments.answer_parser import Intent, match_option, parse_answer
 from server.assessments.engine import AssessmentSession
 from server.assessments.models import Instrument
 from server.assessments.scoring import ScoringError, score
-from server.conversation.themes import THEME_DESCRIPTIONS
+from server.conversation.themes import CONFIRMED_THEMES, THEME_CUES, THEME_DESCRIPTIONS
 
 
 def answers_totalling(instrument, total):
@@ -25,24 +25,29 @@ def answers_totalling(instrument, total):
 
 
 def test_catalog_loads_expected_instruments(catalog):
-    assert {i.id for i in catalog} == {"phq9", "gad7"}
+    assert {i.id for i in catalog} == {"phq9", "gad7", "who5", "auditc", "pcl5"}
 
 
 @pytest.mark.parametrize(
-    ("instrument_id", "items", "max_score"), [("phq9", 9, 27), ("gad7", 7, 21)]
+    ("instrument_id", "items", "max_score"),
+    [("phq9", 9, 27), ("gad7", 7, 21), ("who5", 5, 100), ("auditc", 3, 12), ("pcl5", 20, 80)],
 )
 def test_instrument_shape(catalog, instrument_id, items, max_score):
     instrument = catalog.get(instrument_id)
     assert len(instrument.items) == items
     assert instrument.min_score == 0
     assert instrument.max_score == max_score
-    assert [o.label for o in instrument.options] == [
+    assert instrument.source and instrument.licence
+
+
+@pytest.mark.parametrize("instrument_id", ["phq9", "gad7"])
+def test_phq_family_options(catalog, instrument_id):
+    assert [o.label for o in catalog.get(instrument_id).options] == [
         "Not at all",
         "Several days",
         "More than half the days",
         "Nearly every day",
     ]
-    assert instrument.source and instrument.licence
 
 
 def test_only_phq9_item_9_carries_a_safety_flag(catalog):
@@ -52,7 +57,8 @@ def test_only_phq9_item_9_carries_a_safety_flag(catalog):
 
 
 def test_every_catalog_theme_is_described(catalog):
-    assert set(catalog.themes) <= set(THEME_DESCRIPTIONS)
+    assert set(catalog.themes) <= set(THEME_DESCRIPTIONS) | set(CONFIRMED_THEMES)
+    assert set(CONFIRMED_THEMES) <= set(THEME_CUES)
 
 
 def test_bands_with_a_gap_are_rejected(catalog):
@@ -243,5 +249,97 @@ async def test_unsure_answers_are_unclear_without_asking_the_model(catalog, llm)
     assert llm.calls("choice") == 0
 
 
-def test_shipped_instruments_use_the_frequency_guard(catalog):
-    assert {i.scale for i in catalog} == {"frequency"}
+def test_every_shipped_instrument_checks_the_persons_own_words(catalog):
+    assert {i.scale for i in catalog} <= {"frequency", "intensity"}
+
+
+# --- WHO-5, AUDIT-C, PCL-5 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_each", "total", "band"), [(2, 40, "Below 50"), (3, 60, "50 or above")]
+)
+def test_who5_is_scored_as_a_percentage(catalog, raw_each, total, band):
+    who5 = catalog.get("who5")
+    result = score(who5, {item.id: raw_each for item in who5.items})
+    assert (result.total, result.max_total, result.band.label) == (total, 100, band)
+
+
+def test_who5_cut_off_is_below_50(catalog):
+    who5 = catalog.get("who5")
+    assert who5.band_for(48).label == "Below 50"  # raw 12
+    assert who5.band_for(52).label == "50 or above"  # raw 13
+    assert who5.higher_is_better
+
+
+@pytest.mark.parametrize(
+    ("total", "band"),
+    [(2, "Below the threshold"), (3, "At the threshold"), (4, "Above the threshold")],
+)
+def test_auditc_thresholds(catalog, total, band):
+    assert catalog.get("auditc").band_for(total).label == band
+
+
+def test_auditc_stops_after_never_and_scores_zero(catalog):
+    session = AssessmentSession(catalog.get("auditc"))
+    session.record(0)  # "Never" to "How often do you have a drink containing alcohol?"
+    assert session.is_complete
+    assert session.result().total == 0
+
+
+def test_auditc_reads_the_new_options_with_each_question(catalog):
+    session = AssessmentSession(catalog.get("auditc"))
+    assert session.options_changed
+    session.record(3)
+    assert session.options_changed
+    assert "1 or 2" in session.question(with_options=session.options_changed)
+    session.record(1)
+    assert session.options_changed
+    assert "daily or almost daily" in session.question(with_options=session.options_changed)
+
+
+def test_same_options_are_not_read_again(catalog):
+    session = AssessmentSession(catalog.get("pcl5"))
+    session.record(1)
+    assert not session.options_changed
+
+
+@pytest.mark.parametrize(
+    ("total", "band"), [(30, "Below the cut-point"), (31, "At or above the cut-point")]
+)
+def test_pcl5_cut_point(catalog, total, band):
+    assert catalog.get("pcl5").band_for(total).label == band
+
+
+def test_end_if_must_be_one_of_the_items_values(catalog):
+    data = catalog.get("auditc").model_dump()
+    data["items"][0]["end_if"] = 9
+    with pytest.raises(ValidationError):
+        Instrument.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("spoken", "accepted"),
+    [("yes", False), ("it does", False), ("quite a lot actually", True), ("not much", True)],
+)
+async def test_how_much_answers_need_a_word_for_how_much(catalog, llm, spoken, accepted):
+    pcl5 = catalog.get("pcl5")
+    llm.answers["choice"] = "Quite a bit"
+    parsed = await parse_answer(llm, pcl5, pcl5.items[0], spoken)
+    assert (parsed.intent is Intent.ANSWER) is accepted
+
+
+@pytest.mark.parametrize(
+    ("item", "spoken", "value"),
+    [
+        (0, "never", 0),
+        (0, "once a week", 2),
+        (1, "three", 1),
+        (1, "a couple", 0),
+        (2, "monthly", 2),
+    ],
+)
+def test_auditc_plain_answers_match_without_the_model(catalog, item, spoken, value):
+    auditc = catalog.get("auditc")
+    options = auditc.options_for(auditc.items[item])
+    assert match_option(spoken, options).value == value

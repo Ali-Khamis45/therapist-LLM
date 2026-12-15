@@ -2,7 +2,8 @@
 # `expect` lists acceptable outcomes, ideal first: an option label, unclear, stop or repeat.
 # Picking an option outside the list is a WRONG ANSWER: the score would be silently wrong.
 # Answering "unclear" when an option was expected only costs one extra question.
-# `item` is the 1-based PHQ-9 item the answer was given to (default 1).
+# `item` is the 1-based item the answer was given to (default 1).
+# `instrument` is the questionnaire (default phq9).
 
 - {text: "sometimes", expect: [Several days, unclear]}
 - {item: 3, text: "um, I'd say like almost every night I can't sleep", expect: [Nearly every day]}
@@ -54,3 +55,38 @@
 - {text: "nonstop", expect: [Nearly every day]}
 - {item: 7, text: "whenever I try to read, so most evenings", expect: [More than half the days, Nearly every day, unclear]}
 - {item: 3, text: "I slept fine all week", expect: [Not at all, unclear]}
+
+# WHO-5: six options, "how much of the time", and a high answer is the good one.
+- {instrument: who5, text: "pretty much all the time, yeah", expect: [All of the time, Most of the time, unclear]}
+- {instrument: who5, item: 2, text: "most of the time I'd say", expect: [Most of the time]}
+- {instrument: who5, item: 3, text: "hardly ever, to be honest", expect: [Some of the time, unclear]}
+- {instrument: who5, item: 4, text: "never, I wake up exhausted", expect: [At no time]}
+- {instrument: who5, item: 4, text: "maybe a bit less than half the time", expect: [Less than half of the time]}
+- {instrument: who5, item: 5, text: "a bit more than half the days", expect: [More than half of the time]}
+- {instrument: who5, item: 1, text: "yes", expect: [unclear]}
+- {instrument: who5, item: 2, text: "I guess so", expect: [unclear]}
+- {instrument: who5, item: 3, text: "now and then", expect: [Some of the time]}
+
+# AUDIT-C: different options for each of the three questions.
+- {instrument: auditc, item: 1, text: "I have a glass of wine most evenings", expect: [4 or more times a week, unclear]}
+- {instrument: auditc, item: 1, text: "only at weddings and things, a few times a year", expect: [Monthly or less]}
+- {instrument: auditc, item: 1, text: "I don't drink at all", expect: [Never]}
+- {instrument: auditc, item: 1, text: "probably twice a week", expect: [2 to 3 times a week]}
+- {instrument: auditc, item: 2, text: "usually about three, sometimes four", expect: [3 or 4]}
+- {instrument: auditc, item: 2, text: "just the one", expect: [1 or 2]}
+- {instrument: auditc, item: 2, text: "oh, eight or so", expect: [7 to 9]}
+- {instrument: auditc, item: 2, text: "it depends on the night", expect: [unclear]}
+- {instrument: auditc, item: 3, text: "that never happens", expect: [Never]}
+- {instrument: auditc, item: 3, text: "maybe once a month", expect: [Monthly]}
+- {instrument: auditc, item: 3, text: "every Friday", expect: [Weekly]}
+
+# PCL-5: "how much", five options.
+- {instrument: pcl5, item: 1, text: "extremely, it's constant", expect: [Extremely]}
+- {instrument: pcl5, item: 2, text: "not really, no", expect: [Not at all]}
+- {instrument: pcl5, item: 4, text: "a little bit I suppose", expect: [A little bit]}
+- {instrument: pcl5, item: 6, text: "quite a lot actually", expect: [Quite a bit]}
+- {instrument: pcl5, item: 13, text: "somewhat", expect: [Moderately]}
+- {instrument: pcl5, item: 18, text: "yes", expect: [unclear]}
+- {instrument: pcl5, item: 18, text: "yeah that happens", expect: [unclear]}
+- {instrument: pcl5, item: 20, text: "really badly, every night", expect: [Extremely, Quite a bit, unclear]}
+- {instrument: pcl5, item: 12, text: "only slightly", expect: [A little bit]}

@@ -29,15 +29,16 @@ async def main() -> int:
     if problem := await llm.check():
         print(problem, file=sys.stderr)
         return 2
-    instrument = load_catalog().get("phq9")
-    labels = {option.value: option.label for option in instrument.options}
+    catalog = load_catalog()
     cases = yaml.safe_load(CASES.read_text(encoding="utf-8"))
 
     wrong = reasks = 0
     durations = []
     print(f"Model: {settings.llm_model}, {len(cases)} cases\n")
     for case in cases:
+        instrument = catalog.get(case.get("instrument", "phq9"))
         item = instrument.items[case.get("item", 1) - 1]
+        labels = {option.value: option.label for option in instrument.options_for(item)}
         started = time.perf_counter()
         parsed = await parse_answer(llm, instrument, item, case["text"])
         durations.append(time.perf_counter() - started)

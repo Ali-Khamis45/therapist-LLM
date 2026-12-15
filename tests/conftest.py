@@ -22,6 +22,7 @@ class FakeLLM:
             "request": "none",
             "choice": "unclear",
             "answer": "unclear",
+            "about_self": False,
         }
         self.stream_calls: list[list[Message]] = []
         self.json_calls: list[tuple[str, list[Message]]] = []

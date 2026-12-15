@@ -302,6 +302,9 @@ h2 { font: 500 1.35rem/1.25 var(--display); letter-spacing: -0.01em; text-wrap: 
 .question { font: 400 clamp(1.25rem, 4.2vh, 1.5rem)/1.3 var(--display); font-variation-settings: "SOFT" 50; letter-spacing: -0.01em; text-wrap: balance; }
 
 .options { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+/* Five or six options (WHO-5, PCL-5, AUDIT-C): three across, so the card stays short. */
+.options.many { grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
+.options.many .option { padding: 0.6rem 0.65rem; gap: 0.5rem; font-size: 0.92rem; }
 .option {
   display: flex; align-items: center; gap: 0.7rem; text-align: left;
   font: 500 0.98rem/1.3 var(--body); color: var(--ink);

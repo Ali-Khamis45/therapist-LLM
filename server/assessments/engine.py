@@ -50,16 +50,23 @@ class AssessmentSession:
     def current_options(self) -> tuple[Option, ...]:
         return self.instrument.options_for(self.current_item)
 
+    @property
+    def options_changed(self) -> bool:
+        """True when this item's options differ from the ones the person last heard."""
+        if self._index == 0:
+            return True
+        previous = self.instrument.items[self._index - 1]
+        return self.current_options() != self.instrument.options_for(previous)
+
     def opening(self) -> str:
         """Spoken once at the start: intro, the instrument's stem, first item, options."""
-        return " ".join(
-            [
-                self.instrument.intro,
-                self.instrument.stem,
-                _sentence(self.current_item.text),
-                spoken_options(self.current_options()),
-            ]
-        )
+        parts = [
+            self.instrument.intro,
+            self.instrument.stem,
+            _sentence(self.current_item.text),
+            spoken_options(self.current_options()),
+        ]
+        return " ".join(part for part in parts if part)
 
     def question(self, *, with_options: bool = False) -> str:
         text = _sentence(self.current_item.text)
@@ -73,6 +80,12 @@ class AssessmentSession:
             raise ValueError(f"{item.id}: {value!r} is not a valid answer")
         self.answers[item.id] = value
         self._index += 1
+        if item.end_if is not None and value == item.end_if:
+            for skipped in self.instrument.items[self._index :]:
+                self.answers[skipped.id] = min(
+                    option.value for option in self.instrument.options_for(skipped)
+                )
+            self._index = len(self.instrument.items)
         flagged = item.safety_flag is not None and value >= item.safety_flag.min_value
         return RecordOutcome(flagged=flagged)
 

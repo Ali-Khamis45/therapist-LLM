@@ -32,7 +32,7 @@ from pipecat.workers.runner import WorkerRunner
 from server.assessments.models import load_catalog
 from server.config import Settings
 from server.llm import OpenAICompatLLM
-from server.safety.resources import resources_payload
+from server.safety.resources import get_region, resources_payload
 from server.voice.models import load_speech_models
 from server.voice.pipeline import build_worker, start_conversation
 
@@ -125,7 +125,7 @@ async def ice_candidate(request: SmallWebRTCPatchRequest):
 @app.get("/api/resources")
 async def resources() -> list[dict[str, str]]:
     """Crisis resources for the always-visible help button."""
-    return resources_payload()
+    return resources_payload(get_region(settings.region))
 
 
 @app.get("/api/config")

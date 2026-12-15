@@ -1,0 +1,95 @@
+# Statements and response options are the published WHO-5 text. Do not paraphrase.
+# Checked word for word against the WHO's own 2024 publication (WHO/UCN/MSD/MHE/2024.1)
+# on 2026-12-15: statements, response options, scoring (raw score times four) and the
+# cut-off (a percentage score below 50).
+# The printed form adds "Notice that higher numbers mean better well-being" to the
+# lead-in. It refers to the numbers on the page, which are not read out, so it is left
+# out of `stem`.
+# `meaning` and `next_step` are this app's own spoken explanations and need clinical review.
+id: who5
+name: WHO-5
+spoken_name: the WHO-5 wellbeing index
+measures: general mental wellbeing over the last two weeks
+summary: >-
+  The WHO-5 Well-Being Index is five positively worded statements about the last two
+  weeks. The score runs from 0 to 100 and a higher score means better wellbeing. A score
+  below 50 suggests poor wellbeing and is a reason to look further, for example with the
+  PHQ-9. It is a wellbeing measure, not a diagnosis.
+themes: []
+offer: >-
+  If you'd like, I can take you through a very short wellbeing check called the WHO-5.
+  It's five statements about how you've been feeling over the last two weeks, and it
+  takes about a minute. Would you like to try it?
+intro: >-
+  Okay. There are five short statements. For each one, tell me how much of the time it
+  has been true for you. You can say stop at any time.
+stem: >-
+  Please indicate for each of the five statements which is closest to how you have been
+  feeling over the last two weeks.
+scale: frequency
+score_multiplier: 4
+higher_is_better: true
+options:
+  - value: 5
+    label: All of the time
+    aliases: [always, all the time, the whole time, constantly, every day]
+    hint: Always, every day, the whole two weeks.
+  - value: 4
+    label: Most of the time
+    aliases: [most of the time, mostly, most days, usually, nearly always]
+    hint: Nearly always, on most days, usually.
+  - value: 3
+    label: More than half of the time
+    aliases: [more than half the time, more than half, a bit more than half the time]
+    hint: More often than not, a little over half of the days.
+  - value: 2
+    label: Less than half of the time
+    aliases: [less than half the time, less than half, under half the time]
+    hint: Fairly often but under half of the days.
+  - value: 1
+    label: Some of the time
+    aliases: [sometimes, some of the time, occasionally, now and then, once in a while, rarely, hardly ever, almost never, seldom, not often]
+    hint: Occasionally, now and then, on a few days only.
+  - value: 0
+    label: At no time
+    aliases: [never, not at all, at no time, none of the time, not once, "no", no never]
+    hint: Never, not on any day.
+items:
+  - id: who5_1
+    text: I have felt cheerful and in good spirits
+  - id: who5_2
+    text: I have felt calm and relaxed
+  - id: who5_3
+    text: I have felt active and vigorous
+  - id: who5_4
+    text: I woke up feeling fresh and rested
+  - id: who5_5
+    text: My daily life has been filled with things that interest me
+bands:
+  - min: 0
+    max: 49
+    label: Below 50
+    meaning: >-
+      That is below 50, which is the range that suggests your wellbeing has been low
+      over the last two weeks.
+    next_step: >-
+      It would be worth looking at this more closely. I can take you through a short
+      questionnaire about mood if you ask for it, and talking to a doctor or a mental
+      health professional is a good idea if it has been like this for a while.
+  - min: 50
+    max: 100
+    label: 50 or above
+    meaning: >-
+      That is 50 or above, which is the range that suggests your wellbeing has been fair
+      to good over the last two weeks.
+    next_step: >-
+      If something still feels off, it's worth paying attention to, whatever the number
+      says.
+source: >-
+  World Health Organization. The World Health Organization-Five Well-Being Index
+  (WHO-5). Geneva: World Health Organization; 2024. Developed by Per Bech, Psychiatric
+  Centre North Zealand.
+licence: >-
+  CC BY-NC-SA 3.0 IGO. Free to copy and adapt for non-commercial purposes with this
+  citation; adaptations must carry the same licence; the WHO logo may not be used and
+  no WHO endorsement may be suggested. Commercial use needs permission from WHO.

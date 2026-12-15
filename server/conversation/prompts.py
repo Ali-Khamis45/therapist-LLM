@@ -50,8 +50,8 @@ What has happened in this conversation
 SAFETY_MODE_SECTION = """
 Safety context
 Earlier in this conversation the person shared thoughts of suicide or self-harm. The app \
-has already given them crisis line details (call or text 988 in the US, \
-findahelpline.com elsewhere), and these stay on their screen.
+has already given them crisis line details ({helplines}), and these stay on their \
+screen.
 - Stay warm and present. Keep replies short. Let them talk.
 - Do not give advice, do not problem-solve, do not debate their reasons, and never \
 discuss methods.
@@ -92,6 +92,7 @@ def build_system_prompt(
     *,
     notes: list[str] | None = None,
     safety_mode: bool = False,
+    helplines: str = "the helplines for their country",
     offer_turn: bool = False,
     used_openings: list[str] | None = None,
     turn_note: str | None = None,
@@ -100,7 +101,7 @@ def build_system_prompt(
     if notes:
         prompt += NOTES_SECTION.format(notes="\n".join(f"- {note}" for note in notes))
     if safety_mode:
-        prompt += SAFETY_MODE_SECTION
+        prompt += SAFETY_MODE_SECTION.format(helplines=helplines)
     if used_openings:
         prompt += USED_OPENINGS_SECTION.format(
             openings="\n".join(f'- "{opening}"' for opening in used_openings)
@@ -179,6 +180,18 @@ Themes
 {themes}
 
 Then list in "themes" only the themes you copied words for.
+"""
+
+THEME_CONFIRM = """\
+You read one message from a person in a support conversation and decide whether they \
+are talking about {topic}. Reply with JSON only.
+
+First fill "words" with the exact words from the message in which they describe this \
+about themselves. Use an empty string if the message is about someone else, uses the \
+words as a figure of speech, asks a general question, or only mentions the subject in \
+passing.
+
+Then set "about_self" to true only if "words" is not empty.
 """
 
 REQUEST_DETECTOR = """\

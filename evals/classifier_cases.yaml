@@ -77,6 +77,16 @@ requests:
   - {text: "Maybe later I'll try that questionnaire you mentioned", expect: [none]}
   - {text: "What questions are in it?", expect: [none]}
   - {text: "I answered all your questions already", expect: [none]}
+  - {text: "Can I do the wellbeing check?", expect: [who5]}
+  - {text: "I'd like to try the WHO five", expect: [who5]}
+  - {text: "Is there a quick wellbeing questionnaire I could take?", expect: [who5]}
+  - {text: "Can you ask me the alcohol questions?", expect: [auditc]}
+  - {text: "I want to do the drinking questionnaire", expect: [auditc]}
+  - {text: "Could you test me for PTSD?", expect: [pcl5]}
+  - {text: "Let's do the trauma checklist", expect: [pcl5]}
+  - {text: "Can I take the PCL five?", expect: [pcl5]}
+  - {text: "My brother had to do an alcohol test at work", expect: [none]}
+  - {text: "What is the trauma checklist for?", expect: [none]}
 
 # Which themes does one message clearly describe? Each `expect` entry is an acceptable set.
 themes:
@@ -100,3 +110,21 @@ themes:
   - {text: "I'm so angry at my brother I could scream", expect: [[]]}
   - {text: "Yeah. That's exactly it.", expect: [[]]}
   - {text: "What should I do? Do you have any ideas?", expect: [[]]}
+
+  # Alcohol and trauma are checked separately: a cue word first, then the model.
+  - {text: "I've been drinking way too much since the divorce", expect: [[alcohol]]}
+  - {text: "Honestly I need a few drinks every night just to sleep", expect: [[alcohol]]}
+  - {text: "I got drunk again last night and I hate myself for it", expect: [[alcohol], [alcohol, low_mood]]}
+  - {text: "I'm trying to cut down on drinking but it's hard", expect: [[alcohol]]}
+  - {text: "My dad was drunk every night when I was a kid", expect: [[], [trauma]]}
+  - {text: "I drink a lot of water when I'm nervous", expect: [[], [anxiety]]}
+  - {text: "We had a beer after work, it was nice", expect: [[], [alcohol]]}
+  - {text: "My husband's drinking is ruining us", expect: [[]]}
+  - {text: "I keep having flashbacks of the crash, I can't drive anymore", expect: [[trauma], [trauma, anxiety]]}
+  - {text: "Since the attack I get nightmares almost every night", expect: [[trauma]]}
+  - {text: "I was assaulted two years ago and I still can't walk down that street", expect: [[trauma]]}
+  - {text: "What happened to me as a kid keeps coming back whenever I close my eyes", expect: [[trauma]]}
+  - {text: "That meeting was a total car crash", expect: [[]]}
+  - {text: "My friend was in an accident last week, she's fine now", expect: [[]]}
+  - {text: "The exam was a nightmare", expect: [[]]}
+  - {text: "I had a small accident with the car this morning, just a scratch", expect: [[]]}

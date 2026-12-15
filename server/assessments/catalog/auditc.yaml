@@ -1,0 +1,134 @@
+# Questions and response options are the AUDIT-C: the first three questions of the WHO
+# Alcohol Use Disorders Identification Test. Do not paraphrase.
+# Checked on 2026-12-15 against the AUDIT-C as printed by Hepatitis C Online (University
+# of Washington, citing the US National Institute on Alcohol Abuse and Alcoholism):
+# questions, options, points and the thresholds (3 or more for women, 4 or more for
+# men). The WHO's own manual could not be opened that day. Ranges are written with "to"
+# here ("2 to 4 times a month") where that page prints a hyphen, so the voice reads them.
+# The questionnaire has no lead-in question, so `stem` is empty.
+# `meaning` and `next_step` are this app's own spoken explanations and need clinical review.
+id: auditc
+name: AUDIT-C
+spoken_name: the AUDIT-C
+measures: how much and how often a person drinks alcohol
+summary: >-
+  The AUDIT-C is three questions about drinking, taken from the World Health
+  Organization's AUDIT. Scores run from 0 to 12. A score of 3 or more for women, or 4 or
+  more for men, is a positive screen: a reason to look at drinking more closely with a
+  doctor. It is a screening tool and does not diagnose an alcohol problem.
+themes: [alcohol]
+offer: >-
+  If you'd like, I can ask you three short questions about drinking, called the
+  AUDIT-C. It takes under a minute and gives a rough picture of where your drinking
+  sits. Would you like to try it?
+intro: >-
+  Okay. There are three short questions about drinking alcohol, and there are no right
+  or wrong answers. You can say stop at any time.
+scale: frequency
+options: &how_often
+  - value: 0
+    label: Never
+    aliases: [never, "no", not at all, i dont drink, i dont, none, no never]
+    hint: They do not drink alcohol at all.
+  - value: 1
+    label: Monthly or less
+    aliases: [monthly, once a month, less than monthly, rarely, hardly ever, a few times a year]
+    hint: About once a month, or less often than that.
+  - value: 2
+    label: 2 to 4 times a month
+    aliases: [once a week, two to four times a month, a few times a month]
+    hint: Two, three or four times a month, which includes about once a week.
+  - value: 3
+    label: 2 to 3 times a week
+    aliases: [twice a week, two or three times a week, two to three times a week, a few times a week]
+    hint: Two or three days in a week.
+  - value: 4
+    label: 4 or more times a week
+    aliases: [every day, daily, most days, every night, four times a week, five times a week]
+    hint: Four or more days a week, which includes daily.
+items:
+  - id: auditc_1
+    text: How often do you have a drink containing alcohol?
+    options: *how_often
+    end_if: 0
+  - id: auditc_2
+    text: How many drinks containing alcohol do you have on a typical day when you are drinking?
+    options:
+      - value: 0
+        label: 1 or 2
+        aliases: [one, two, one or two, "1", "2", a couple, just one, just a couple]
+        hint: One or two drinks.
+      - value: 1
+        label: 3 or 4
+        aliases: [three, four, three or four, "3", "4"]
+        hint: Three or four drinks.
+      - value: 2
+        label: 5 or 6
+        aliases: [five, six, five or six, "5", "6"]
+        hint: Five or six drinks.
+      - value: 3
+        label: 7 to 9
+        aliases: [seven, eight, nine, seven to nine, "7", "8", "9"]
+        hint: Seven, eight or nine drinks.
+      - value: 4
+        label: 10 or more
+        aliases: [ten, ten or more, more than ten, "10", a dozen]
+        hint: Ten drinks or more.
+  - id: auditc_3
+    text: How often do you have six or more drinks on one occasion?
+    options:
+      - value: 0
+        label: Never
+        aliases: [never, "no", not at all, none, no never]
+        hint: It has not happened.
+      - value: 1
+        label: Less than monthly
+        aliases: [less than once a month, rarely, hardly ever, a few times a year, once or twice a year]
+        hint: Less often than once a month.
+      - value: 2
+        label: Monthly
+        aliases: [once a month, about once a month, every month]
+        hint: About once a month.
+      - value: 3
+        label: Weekly
+        aliases: [once a week, every week]
+        hint: About once a week.
+      - value: 4
+        label: Daily or almost daily
+        aliases: [daily, every day, almost every day, most days, every night]
+        hint: Every day or nearly every day.
+bands:
+  - min: 0
+    max: 2
+    label: Below the threshold
+    meaning: >-
+      That is below the level this questionnaire treats as a sign of risky drinking.
+    next_step: >-
+      If your drinking still worries you, that is worth listening to, whatever the
+      number says.
+  - min: 3
+    max: 3
+    label: At the threshold
+    meaning: >-
+      That is right at the threshold. A score of 3 counts as a positive screen for
+      women, and it is just under the level used for men, which is 4.
+    next_step: >-
+      It could be worth keeping an eye on how much you drink, and mentioning it to a
+      doctor if it concerns you.
+  - min: 4
+    max: 12
+    label: Above the threshold
+    meaning: >-
+      That is above the level this questionnaire treats as a sign of risky drinking,
+      for both men and women.
+    next_step: >-
+      It would be a good idea to talk to a doctor about your drinking. This is a
+      screening result, and they can look at it properly with you.
+source: >-
+  Bush K, Kivlahan DR, McDonell MB, Fihn SD, Bradley KA. The AUDIT alcohol consumption
+  questions (AUDIT-C). Arch Intern Med. 1998;158(16):1789-1795. Questions from the World
+  Health Organization's Alcohol Use Disorders Identification Test (AUDIT).
+licence: >-
+  As a WHO-approved instrument, the AUDIT is in the public domain. No permission is
+  needed for non-commercial use, it must not be materially changed, and people must not
+  be charged a fee to complete it.

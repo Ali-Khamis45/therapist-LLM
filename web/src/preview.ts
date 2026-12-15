@@ -34,6 +34,25 @@ const RESULT: ResultMessage = {
   ],
 };
 
+const ITEM_SIX: ItemMessage = {
+  type: "item", instrument: "who5", name: "WHO-5", number: 2, total: 5,
+  stem: "Please indicate for each of the five statements which is closest to how you have been feeling over the last two weeks.",
+  text: "I have felt calm and relaxed",
+  options: [
+    { value: 5, label: "All of the time" }, { value: 4, label: "Most of the time" },
+    { value: 3, label: "More than half of the time" }, { value: 2, label: "Less than half of the time" },
+    { value: 1, label: "Some of the time" }, { value: 0, label: "At no time" },
+  ],
+};
+
+const RESULT_GOOD: ResultMessage = {
+  type: "result", instrument: "who5", name: "WHO-5", total: 64, max_total: 100,
+  band: "50 or above", higher_is_better: true,
+  meaning: "That is in the range that suggests your wellbeing has been fair to good.",
+  next_step: "If something still feels off, it is worth paying attention to.",
+  bands: [{ min: 0, max: 49, label: "Below 50" }, { min: 50, max: 100, label: "50 or above" }],
+};
+
 export function run(screen: string, hooks: PreviewHooks): void {
   if (screen === "ended") return hooks.show("ended");
   hooks.show("call");
@@ -49,4 +68,6 @@ export function run(screen: string, hooks: PreviewHooks): void {
   if (screen === "offer") hooks.card.showOffer("PHQ-9");
   if (screen === "item") hooks.card.showItem(ITEM, () => {});
   if (screen === "result") hooks.card.showResult(RESULT);
+  if (screen === "item6") hooks.card.showItem(ITEM_SIX, () => {});
+  if (screen === "result-good") hooks.card.showResult(RESULT_GOOD);
 }

@@ -57,6 +57,8 @@ class Settings:
     offer_max_per_instrument: int = 2
 
     # Safety.
+    # Whose helplines are shown and spoken: "eg" (Egypt) or "us". See safety/resources.py.
+    region: str = "eg"
     check_in_cooldown_turns: int = 5  # do not repeat a "possible risk" check-in sooner
     crisis_reminder_every: int = 3  # in safety mode, remind of resources every N flagged turns
     urge_repeat_turns: int = 3  # do not repeat the urgent script verbatim sooner

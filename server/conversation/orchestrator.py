@@ -34,7 +34,7 @@ from server.conversation.yesno import YesNo, classify_yes_no, match_yes_no
 from server.llm import LLM, LLMError, Message
 from server.safety import scripts
 from server.safety.crisis import CrisisAssessment, CrisisDetector, Risk
-from server.safety.resources import resources_payload
+from server.safety.resources import get_region, resources_payload
 from server.text import normalize
 
 log = logging.getLogger(__name__)
@@ -113,6 +113,7 @@ class Orchestrator:
         self._llm = llm
         self._catalog = catalog
         self._settings = settings or Settings()
+        self._region = get_region(self._settings.region)
         self._crisis = CrisisDetector(llm)
         self._themes = ThemeDetector(llm, catalog)
         self._policy = OfferPolicy(catalog, self._settings)
@@ -223,11 +224,31 @@ class Orchestrator:
             return None
         return _EarlyReply(self._reply_stream(text, offer_turn=False))
 
-    async def handle_option_selected(self, value: int) -> AsyncIterator[Event]:
-        """The person tapped an answer on screen during an assessment."""
+    @property
+    def question_number(self) -> int | None:
+        """The number of the question that is open, or None outside an assessment."""
         if self.state is not State.ASSESSMENT or self._session is None:
-            return
-        if value not in {option.value for option in self._session.current_options()}:
+            return None
+        return self._session.progress[0]
+
+    def accepts_option(self, value: int, number: int | None = None) -> bool:
+        """Whether a tapped answer belongs to the question that is open right now.
+
+        `number` is the question the tap was made on. A tap that arrives after that
+        question was already answered (a double tap, or a tap made while a spoken answer
+        was still being worked out) must not be counted for the next question.
+        """
+        if self.state is not State.ASSESSMENT or self._session is None:
+            return False
+        if number is not None and number != self._session.progress[0]:
+            return False
+        return value in {option.value for option in self._session.current_options()}
+
+    async def handle_option_selected(
+        self, value: int, number: int | None = None
+    ) -> AsyncIterator[Event]:
+        """The person tapped an answer on screen during an assessment."""
+        if not self.accepts_option(value, number):
             return
         async for event in self._record_answer(value):
             yield event
@@ -315,7 +336,7 @@ class Orchestrator:
                     self._openings = [*self._openings[-3:], sentence.strip()]
                 else:
                     entry["content"] = f"{entry['content']} {sentence.strip()}"
-                yield Speak(sentence)
+                yield Speak(self._region.speakable(sentence))
         except LLMError as exc:
             log.warning("Chat reply failed: %s", exc)
         if entry is None and repeated is not None:
@@ -414,7 +435,7 @@ class Orchestrator:
             yield self._set_state(State.CHAT)
         else:
             yield self._item_event()
-            yield self._script(session.question())
+            yield self._script(session.question(with_options=session.options_changed))
 
     def _finish_assessment(self) -> dict[str, Any]:
         """Score the completed assessment, record it, and return the result card data."""
@@ -437,6 +458,7 @@ class Orchestrator:
             "band": result.band.label,
             "meaning": result.band.meaning,
             "next_step": result.band.next_step,
+            "higher_is_better": session.instrument.higher_is_better,
             # The whole scale, so the screen can show where the score falls.
             "bands": [
                 {"min": band.min, "max": band.max, "label": band.label}
@@ -556,7 +578,7 @@ class Orchestrator:
         self._safety_asked_again = False
         self._policy.disable()
         yield self._set_state(State.CRISIS)
-        yield UIEvent("crisis_resources", {"resources": resources_payload()})
+        yield UIEvent("crisis_resources", {"resources": resources_payload(self._region)})
         yield self._script(prefix + scripts.CRISIS_MAIN)
 
     async def _safe_now(self) -> AsyncIterator[Event]:
@@ -568,7 +590,7 @@ class Orchestrator:
         """Urge immediate help. Avoid repeating the same script on back-to-back turns."""
         self._enter_safety_mode()
         yield self._set_state(State.CHAT)
-        yield UIEvent("crisis_resources", {"resources": resources_payload()})
+        yield UIEvent("crisis_resources", {"resources": resources_payload(self._region)})
         recently = (
             self._last_urge_turn is not None
             and self._turn - self._last_urge_turn < self._settings.urge_repeat_turns
@@ -612,6 +634,7 @@ class Orchestrator:
         return UIEvent("state", {"state": state.value})
 
     def _script(self, text: str) -> Speak:
+        text = scripts.localize(text, self._region)
         self._remember("assistant", text)
         return Speak(text, scripted=True)
 
@@ -630,6 +653,7 @@ class Orchestrator:
             self._catalog.prompt_facts(),
             notes=self._notes if self.results else [prompts.NO_SCORE_NOTE, *self._notes],
             safety_mode=self.safety_mode,
+            helplines=self._region.prompt_note,
             offer_turn=offer_turn,
             used_openings=self._openings,
             turn_note=note,

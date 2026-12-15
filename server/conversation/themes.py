@@ -37,10 +37,78 @@ THEME_CUES = {
     ),
 }
 
-# A cheap filter: the model is only asked when the message could be a request at all.
+# Themes that are rarer and easy to spot by their words. They are kept out of the prompt
+# above, which was tuned on two themes, and get their own check: only when the message
+# holds a cue is the model asked whether the person is talking about themselves.
+CONFIRMED_THEMES = {
+    "alcohol": "their own drinking of alcohol: how much or how often they drink, or "
+    "drinking to cope, sleep or forget",
+    "trauma": "a frightening or deeply distressing event that happened to them and still "
+    "affects them now, for example through flashbacks, nightmares or avoiding reminders",
+}
+THEME_CUES.update(
+    {
+        "alcohol": re.compile(
+            r"\b(alcohol|drunk|booze|boozing|hungover|hangover|hangovers|wine|beer|beers|"
+            r"vodka|whisky|whiskey|liquor|sober|my drinking|been drinking|"
+            r"drinking (too much|again|every|a lot|more|heavily|alone|to)|"
+            r"drink (too much|every|a lot|more|heavily|alone|to)|"
+            r"(stop|stopped|quit|cut down on|cut back on) drinking|few drinks|"
+            r"a drink (to|every|or two))\b"
+        ),
+        "trauma": re.compile(
+            r"\b(trauma|traumatic|traumatised|traumatized|ptsd|flashback|flashbacks|"
+            r"nightmare|nightmares|assault|assaulted|abused|abuse|attacked|attack|raped|"
+            r"accident|crash|the war|reliving|relive|what happened to me|since it happened|"
+            r"since the (accident|attack|crash|fire|war)|keeps coming back|cant stop seeing|"
+            r"back there)\b"
+        ),
+    }
+)
+
+# What the model's quoted words must hold. Looser than the cue above: the model often
+# quotes only part of the phrase ("drinking way too much").
+_QUOTE_CUES = {
+    "alcohol": re.compile(
+        r"\b(drink|drinks|drinking|drank|drunk|alcohol|booze|boozing|wine|beer|beers|vodka|"
+        r"whisky|whiskey|liquor|sober|hungover|hangover|hangovers)\b"
+    ),
+    "trauma": THEME_CUES["trauma"],
+}
+
+# The model says "about themselves" for nearly every message that mentions drink, so
+# for alcohol the grammar is checked in code as well: the cue has to follow "I" or "we"
+# in the same sentence ("my dad was drunk every night" does not count), and the drink
+# must not be water or coffee.
+_FIRST_PERSON = re.compile(r"\b(i|ive|im|id|ill|we|weve)\b")
+_SOFT_DRINK = re.compile(
+    r"\bdr[iau]nk\w*( \w+){0,3} (water|coffee|tea|juice|milk|soda|coke|cola|smoothies?|"
+    r"energy drinks?)\b"
+)
+
+
+def _own_drinking(user_text: str) -> bool:
+    for sentence in re.split(r"[.?!;]+", user_text):
+        words = normalize(sentence)
+        if _SOFT_DRINK.search(words):
+            continue
+        cue = THEME_CUES["alcohol"].search(words)
+        if cue and (cue.group(0).startswith("my ") or _FIRST_PERSON.search(words[: cue.start()])):
+            return True
+    return False
+
+
+_CODE_CHECKS = {"alcohol": _own_drinking}
+
+# A cheap filter: the model is only asked when the message could be a request at all:
+# it names a kind of questionnaire, and it is said by or to someone ("can I", "test me",
+# "let's"), which a remark about someone else's test is not.
+_ASKS = re.compile(r"\b(i|id|ill|im|ive|me|we|us|lets|you|please)\b")
 _REQUEST_HINT = re.compile(
     r"\b(questionnaires?|quiz|tests?|tested|screen|screener|screening|assessment|survey|"
-    r"checklist|score me|(nine|seven|depression|anxiety|mood|worry) questions)\b"
+    r"checklist|check in|index|score me|audit|pcl|who five|who 5|"
+    r"(nine|seven|five|three|twenty|depression|anxiety|mood|worry|wellbeing|well being|"
+    r"alcohol|drinking|trauma|ptsd) (questions|check))\b"
 )
 
 
@@ -59,11 +127,52 @@ class ThemeDetector:
     def __init__(self, llm: LLM, catalog: Catalog) -> None:
         self._llm = llm
         self._catalog = catalog
-        self._themes = catalog.themes
+        # Themes the tuned prompt tags, and themes confirmed one at a time (see above).
+        self._themes = [theme for theme in catalog.themes if theme not in CONFIRMED_THEMES]
+        self._confirmed = [theme for theme in catalog.themes if theme in CONFIRMED_THEMES]
         self._names = [normalize(instrument.name) for instrument in catalog]
 
     async def detect(self, user_text: str) -> set[str]:
         """Themes clearly present in one user message."""
+        found = await self._detect_tagged(user_text)
+        message = normalize(user_text)
+        for theme in self._confirmed:
+            if not THEME_CUES[theme].search(message):
+                continue
+            check = _CODE_CHECKS.get(theme)
+            if check is not None and not check(user_text):
+                continue
+            if await self._confirm(theme, user_text):
+                found.add(theme)
+        return found
+
+    async def _confirm(self, theme: str, user_text: str) -> bool:
+        """Ask the model whether the cue words are about the person's own life."""
+        schema = {
+            "type": "object",
+            "properties": {"words": {"type": "string"}, "about_self": {"type": "boolean"}},
+            "required": ["words", "about_self"],
+            "additionalProperties": False,
+        }
+        output = await self._llm.json(
+            [
+                {
+                    "role": "system",
+                    "content": prompts.THEME_CONFIRM.format(topic=CONFIRMED_THEMES[theme]),
+                },
+                {"role": "user", "content": user_text},
+            ],
+            schema,
+            max_tokens=60,
+        )
+        if not output or output.get("about_self") is not True:
+            return False
+        words = output.get("words")
+        if not isinstance(words, str) or not _QUOTE_CUES[theme].search(normalize(words)):
+            return False
+        return True
+
+    async def _detect_tagged(self, user_text: str) -> set[str]:
         if not self._themes:
             return set()
         described = "\n".join(
@@ -102,7 +211,8 @@ class ThemeDetector:
     def may_be_request(self, user_text: str) -> bool:
         """A cheap filter: False means the message cannot be a request for a questionnaire."""
         normalized = normalize(user_text)
-        return bool(_REQUEST_HINT.search(normalized)) or any(n in normalized for n in self._names)
+        named = bool(_REQUEST_HINT.search(normalized)) or any(n in normalized for n in self._names)
+        return named and bool(_ASKS.search(normalized))
 
     async def detect_request(self, user_text: str) -> Instrument | None:
         """The instrument the person is explicitly asking to take, if any."""

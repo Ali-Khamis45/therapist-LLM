@@ -98,7 +98,7 @@ export class Card {
       progress.append(el("i", index < message.number ? "done" : index === message.number ? "now" : ""));
     }
 
-    const options = el("div", "options");
+    const options = el("div", message.options.length > 4 ? "options many" : "options");
     this.options = message.options.map((option, index) => {
       const button = el("button", "option", "", { type: "button", "aria-pressed": "false" });
       button.append(el("kbd", "", String(index + 1)), el("span", "", option.label));
@@ -113,10 +113,13 @@ export class Card {
 
     this.show("item", [
       head, progress,
-      el("p", "stem", message.stem),
+      ...(message.stem ? [el("p", "stem", message.stem)] : []),
       el("p", "question", message.text),
       options,
-      el("p", "note", "Answer out loud, tap, or press 1 to 4. Say “stop” to leave."),
+      el(
+        "p", "note",
+        `Answer out loud, tap, or press 1 to ${message.options.length}. Say “stop” to leave.`,
+      ),
     ]);
   }
 
@@ -141,7 +144,7 @@ export class Card {
     );
 
     const parts: HTMLElement[] = [head, score];
-    if (message.bands?.length) parts.push(scale(message.bands, message.total, message.band));
+    if (message.bands?.length) parts.push(scale(message.bands, message.total, message.band, message.higher_is_better));
     parts.push(
       el("p", "", `${message.meaning} ${message.next_step}`),
       el("p", "note", "This is a screening result, not a diagnosis. Only a clinician can diagnose."),
@@ -158,11 +161,13 @@ export class Card {
 }
 
 /** The whole score range as a segmented bar, with a marker where this score falls. */
-function scale(bands: Band[], total: number, current: string): HTMLElement {
+function scale(bands: Band[], total: number, current: string, reverse = false): HTMLElement {
   const lowest = bands[0].min;
   const span = bands[bands.length - 1].max - lowest + 1;
   // Low to high: sage, then sand, then deepening bronze.
+  // Where a high score is the good end (WHO-5), the colours run the other way.
   const tints = ["#a5a58d", "#c9c3a6", "#ddbea9", "#cb997e", "#a9714f"];
+  if (reverse) tints.reverse();
 
   const bar = el("div", "scale-bar", "", { "aria-hidden": "true" });
   const labels = el("div", "scale-labels", "", { "aria-hidden": "true" });

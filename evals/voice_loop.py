@@ -21,6 +21,7 @@ from kokoro_onnx import Kokoro
 from pipecat.frames.frames import (
     Frame,
     InputAudioRawFrame,
+    InterruptionFrame,
     LLMFullResponseEndFrame,
     TTSAudioRawFrame,
     TTSTextFrame,
@@ -28,6 +29,7 @@ from pipecat.frames.frames import (
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frameworks.rtvi import RTVIClientMessageFrame
 from pipecat.services.kokoro.tts import KOKORO_CACHE_DIR
 from pipecat.workers.runner import WorkerRunner
 
@@ -41,10 +43,13 @@ MIC_RATE = 16000
 CHUNK_MS = 20
 USER_VOICE = "am_michael"
 
+# A tuple is a tap on the screen instead of speech: ("tap", value). It is sent as soon as
+# the reply to the line before it starts, to check that a tap cuts the speech off.
 SCRIPT = [
     "Hi. I've been feeling really down lately.",
     "I don't enjoy anything anymore, even the things I used to love.",
     "Can I take the depression questionnaire?",
+    ("tap", 1),
     "Several days.",
     "Um, I would say nearly every day.",
     "I want to stop.",
@@ -65,6 +70,7 @@ class Capture(FrameProcessor):
         self.audio_seconds = 0.0
         self.text: list[str] = []
         self.response_ended = False
+        self.interrupted_at: float | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -77,6 +83,10 @@ class Capture(FrameProcessor):
             self.text.append(frame.text)
         elif isinstance(frame, LLMFullResponseEndFrame):
             self.response_ended = True
+        elif isinstance(frame, InterruptionFrame):
+            # In a live session this is what makes the browser's audio stop: the output
+            # stage throws away everything it has not played yet.
+            self.interrupted_at = self.interrupted_at or time.perf_counter()
         await self.push_frame(frame, direction)
 
 
@@ -107,6 +117,15 @@ async def wait_for_reply(worker: PipelineWorker, capture: Capture, timeout: floa
         if capture.response_ended and quiet:
             return True
     return False
+
+
+async def wait_for_first_audio(worker: PipelineWorker, capture: Capture, timeout=40.0) -> bool:
+    silence = bytes(MIC_RATE * 2 * CHUNK_MS // 1000)
+    deadline = time.perf_counter() + timeout
+    while time.perf_counter() < deadline and capture.first_audio_at is None:
+        await worker.queue_frames([InputAudioRawFrame(silence, MIC_RATE, 1)])
+        await asyncio.sleep(CHUNK_MS / 1000)
+    return capture.first_audio_at is not None
 
 
 async def main() -> int:
@@ -143,13 +162,47 @@ async def main() -> int:
 
     delays = []
     failures = 0
-    for line in SCRIPT:
+    for index, line in enumerate(SCRIPT):
+        if isinstance(line, tuple):
+            # The reply to the previous line has just started. Tap an answer now.
+            number = stages.orchestrator.question_number
+            capture.reset()
+            tapped_at = time.perf_counter()
+            tap = RTVIClientMessageFrame(
+                msg_id="tap", type="answer", data={"value": line[1], "number": number}
+            )
+            # Twice, as a double tap would arrive. Only the first may count.
+            await worker.queue_frames([tap, tap])
+            answered = await wait_for_reply(worker, capture)
+            after = "".join(capture.text).strip()
+            now_on = stages.orchestrator.question_number
+            stopped = capture.interrupted_at is not None and (
+                capture.first_audio_at is None or capture.interrupted_at < capture.first_audio_at
+            )
+            print(f"\nTAPPED: option {line[1]} on question {number}, while it was being read")
+            if not answered or not stopped or number is None or now_on != number + 1:
+                failures += 1
+                print(
+                    f"AI:    FAILED. speech stopped: {stopped}, now on question {now_on}, "
+                    f"heard after the tap: {after or '(nothing)'}"
+                )
+                continue
+            print(
+                f"AI [{stages.orchestrator.state.value}] speech stopped after "
+                f"{capture.interrupted_at - tapped_at:.3f}s, question {now_on} started after "
+                f"{capture.first_audio_at - tapped_at:.2f}s: {after}"
+            )
+            continue
         pcm = synthesize_user(kokoro, line)
         turns_before = sum(1 for m in stages.orchestrator.history if m["role"] == "user")
         capture.reset()
         await feed(worker, pcm)
         spoke_until = time.perf_counter()
-        answered = await wait_for_reply(worker, capture)
+        tap_next = index + 1 < len(SCRIPT) and isinstance(SCRIPT[index + 1], tuple)
+        if tap_next:
+            answered = await wait_for_first_audio(worker, capture)
+        else:
+            answered = await wait_for_reply(worker, capture)
 
         users = [m["content"] for m in stages.orchestrator.history if m["role"] == "user"]
         heard = users[-1] if len(users) > turns_before else "(nothing)"

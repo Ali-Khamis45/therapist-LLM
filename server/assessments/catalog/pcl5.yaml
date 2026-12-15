@@ -1,0 +1,135 @@
+# Lead-in, items and response options are the published PCL-5 (standard form, past
+# month). Do not paraphrase.
+# Checked word for word against the National Center for PTSD's own form (version dated
+# 29 August 2023) on 2026-12-15: lead-in, all 20 items and the response options. The
+# cut-point comes from the Center's PCL-5 page: "a PCL-5 cutoff score between 31-33 is
+# indicative of probable PTSD across samples". The lower end, 31, is used here so that
+# fewer people who should talk to someone are told nothing.
+# That page also says the measure "is intended for use by qualified health professionals
+# and researchers". Here a person takes it alone, so the result wording says plainly
+# that the number needs a professional to interpret. This needs clinical review.
+# The printed instructions ask the person to write down their worst event and to circle
+# numbers. `intro` gives the same instructions for a spoken questionnaire, and does not
+# ask them to describe the event.
+# `meaning` and `next_step` are this app's own spoken explanations and need clinical review.
+id: pcl5
+name: PCL-5
+spoken_name: the PCL-5
+measures: how much the after-effects of a very stressful experience have bothered a person in the past month
+summary: >-
+  The PCL-5 is a 20-question checklist about problems people sometimes have after a very
+  stressful or frightening experience, covering the past month. Scores run from 0 to 80.
+  A score of 31 or more suggests the person may be dealing with post-traumatic stress and
+  should talk to a mental health professional. It is meant to be interpreted by a
+  professional and does not diagnose PTSD.
+themes: [trauma]
+offer: >-
+  If you'd like, I can take you through a checklist called the PCL-5. It's twenty
+  questions about how much the after-effects of a very stressful experience have
+  bothered you in the past month, and it takes about five minutes. You won't need to
+  describe what happened. Would you like to try it?
+intro: >-
+  Okay. This one has twenty questions, and you can say stop at any time. It is a list of
+  problems that people sometimes have in response to a very stressful experience. Keep
+  your worst event in mind as you answer. You don't need to tell me what it was.
+stem: "In the past month, how much were you bothered by:"
+scale: intensity
+options:
+  - value: 0
+    label: Not at all
+    aliases: [not at all, "no", none, never, nope, no not at all, not really]
+    hint: It has not bothered them, or has not happened.
+  - value: 1
+    label: A little bit
+    aliases: [a little, a little bit, a bit, slightly, only a little, just a little, mildly]
+    hint: Slightly, only a little, now and then.
+  - value: 2
+    label: Moderately
+    aliases: [moderately, moderate, somewhat, a fair amount, medium, in the middle]
+    hint: Somewhat, a fair amount, in the middle.
+  - value: 3
+    label: Quite a bit
+    aliases: [quite a bit, quite a lot, quite badly]
+    hint: Quite a lot, strongly but not the worst it could be.
+  - value: 4
+    label: Extremely
+    aliases: [extremely, extreme, severely, as bad as it gets]
+    hint: Very badly, as much as it could.
+items:
+  - id: pcl5_1
+    text: Repeated, disturbing, and unwanted memories of the stressful experience?
+  - id: pcl5_2
+    text: Repeated, disturbing dreams of the stressful experience?
+  - id: pcl5_3
+    text: >-
+      Suddenly feeling or acting as if the stressful experience were actually happening
+      again (as if you were actually back there reliving it)?
+  - id: pcl5_4
+    text: Feeling very upset when something reminded you of the stressful experience?
+  - id: pcl5_5
+    text: >-
+      Having strong physical reactions when something reminded you of the stressful
+      experience (for example, heart pounding, trouble breathing, sweating)?
+  - id: pcl5_6
+    text: Avoiding memories, thoughts, or feelings related to the stressful experience?
+  - id: pcl5_7
+    text: >-
+      Avoiding external reminders of the stressful experience (for example, people,
+      places, conversations, activities, objects, or situations)?
+  - id: pcl5_8
+    text: Trouble remembering important parts of the stressful experience?
+  - id: pcl5_9
+    text: >-
+      Having strong negative beliefs about yourself, other people, or the world (for
+      example, having thoughts such as: I am bad, there is something seriously wrong
+      with me, no one can be trusted, the world is completely dangerous)?
+  - id: pcl5_10
+    text: Blaming yourself or someone else for the stressful experience or what happened after it?
+  - id: pcl5_11
+    text: Having strong negative feelings such as fear, horror, anger, guilt, or shame?
+  - id: pcl5_12
+    text: Loss of interest in activities that you used to enjoy?
+  - id: pcl5_13
+    text: Feeling distant or cut off from other people?
+  - id: pcl5_14
+    text: >-
+      Trouble experiencing positive feelings (for example, being unable to feel
+      happiness or have loving feelings for people close to you)?
+  - id: pcl5_15
+    text: Irritable behavior, angry outbursts, or acting aggressively?
+  - id: pcl5_16
+    text: Taking too many risks or doing things that could cause you harm?
+  - id: pcl5_17
+    text: Being “superalert” or watchful or on guard?
+  - id: pcl5_18
+    text: Feeling jumpy or easily startled?
+  - id: pcl5_19
+    text: Having difficulty concentrating?
+  - id: pcl5_20
+    text: Trouble falling or staying asleep?
+bands:
+  - min: 0
+    max: 30
+    label: Below the cut-point
+    meaning: >-
+      That is below the level that usually suggests post-traumatic stress. It does not
+      mean what you went through was small, or that it isn't affecting you.
+    next_step: >-
+      This checklist is meant to be read together with a professional, so if these
+      problems are getting in your way, it is still worth talking to one.
+  - min: 31
+    max: 80
+    label: At or above the cut-point
+    meaning: >-
+      That is in the range where the after-effects of what happened may be affecting
+      you a lot, and where it is worth being properly assessed.
+    next_step: >-
+      I'd really encourage you to talk to a doctor or a mental health professional
+      about this. The checklist is meant to be read together with one of them, and
+      there are treatments that help.
+source: >-
+  Weathers FW, Litz BT, Keane TM, Palmieri PA, Marx BP, Schnurr PP. The PTSD Checklist
+  for DSM-5 (PCL-5) - Standard. National Center for PTSD; 2013. www.ptsd.va.gov
+licence: >-
+  Developed by staff at the US Department of Veterans Affairs' National Center for PTSD.
+  In the public domain and not copyrighted.

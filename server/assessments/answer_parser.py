@@ -69,12 +69,30 @@ _NEGATION_CUE = re.compile(
 )
 
 
-def _supported(text: str, option: Option, options: tuple[Option, ...]) -> bool:
-    """Do the person's words back up the option the model picked on a frequency scale?"""
+# The same idea for "how much" scales (PCL-5: not at all ... extremely).
+_INTENSITY_CUE = re.compile(
+    r"\b(little|bit|slightly|slight|mild|mildly|barely|hardly|somewhat|moderate|moderately"
+    r"|medium|fair|fairly|quite|pretty|lot|lots|much|very|really|extremely|extreme|severe"
+    r"|severely|badly|terribly|hugely|completely|totally|constantly|always|never|rarely"
+    r"|sometimes|often|at all|great deal|middle)\b"
+)
+_CUES = {"frequency": _FREQUENCY_CUE, "intensity": _INTENSITY_CUE}
+# Words that mean "a little, but not nothing". The model tends to round them down to
+# the lowest option, which would score a real symptom as zero.
+_A_LITTLE_CUE = re.compile(
+    r"\b(hardly ever|almost never|rarely|seldom|occasionally|sometimes|once in a while|"
+    r"now and then|not often|not much|a little|a bit|slightly)\b"
+)
+
+
+def _supported(text: str, option: Option, options: tuple[Option, ...], scale: str) -> bool:
+    """Do the person's own words back up the option the model picked?"""
     normalized = normalize(text)
-    if _FREQUENCY_CUE.search(normalized):
-        return True
     lowest = min(options, key=lambda candidate: candidate.value)
+    if option is lowest and _A_LITTLE_CUE.search(normalized):
+        return False  # "hardly ever" is not "never": ask again instead of scoring zero
+    if _CUES[scale].search(normalized):
+        return True
     return option is lowest and bool(_NEGATION_CUE.search(normalized))
 
 
@@ -134,7 +152,7 @@ async def parse_answer(llm: LLM, instrument: Instrument, item: Item, text: str) 
     choice = output.get("choice") if output else None
     if choice in by_label:
         option = by_label[choice]
-        if instrument.scale == "frequency" and not _supported(text, option, options):
+        if instrument.scale in _CUES and not _supported(text, option, options, instrument.scale):
             return ParsedAnswer(Intent.UNCLEAR)
         return ParsedAnswer(Intent.ANSWER, option.value)
     if choice == "stop":
